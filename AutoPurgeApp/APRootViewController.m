@@ -2,12 +2,19 @@
 #import "APCleaner.h"
 #import <Photos/Photos.h>
 
-typedef NS_ENUM(NSInteger, APRowType) { APRowSwitch, APRowStepper, APRowText, APRowScan, APRowDelete };
+typedef NS_ENUM(NSInteger, APRowType) { APRowSwitch, APRowStepper, APRowText, APRowScan, APRowDelete, APRowDate, APRowKind, APRowRangeScan, APRowRangeDelete };
+
+#define AP_RANGE_SECTION 4
 
 @interface APRootViewController ()
 @property (nonatomic, strong) NSArray<NSDictionary *> *sections;
 @property (nonatomic, strong) NSArray<PHAsset *> *pending;
 @property (nonatomic, assign) BOOL scanning;
+@property (nonatomic, strong) NSDate *rangeFrom;
+@property (nonatomic, strong) NSDate *rangeTo;
+@property (nonatomic, assign) NSInteger rangeKind;
+@property (nonatomic, strong) NSArray<PHAsset *> *rangePending;
+@property (nonatomic, assign) BOOL rangeScanning;
 @end
 
 @implementation APRootViewController
@@ -40,7 +47,16 @@ static NSDictionary *ST(NSString *k, NSString *t, double min, double max, double
                      ST(@"maxPerRun", @"Tối đa mỗi lần tự dọn", 50, 5000, 50, @"ảnh")]},
         @{@"header": @"Dọn ngay",
           @"rows": @[@{@"type": @(APRowScan)}, @{@"type": @(APRowDelete)}]},
+        @{@"header": @"Xoá theo khoảng ngày", @"footer": @"Tính trọn ngày (từ 0:00 ngày bắt đầu đến 23:59 ngày kết thúc). Vẫn giữ ảnh Yêu thích / Ẩn / album được giữ nếu đã bật.",
+          @"rows": @[@{@"type": @(APRowDate), @"key": @"from", @"title": @"Từ ngày"},
+                     @{@"type": @(APRowDate), @"key": @"to", @"title": @"Đến ngày"},
+                     @{@"type": @(APRowKind)},
+                     @{@"type": @(APRowRangeScan)},
+                     @{@"type": @(APRowRangeDelete)}]},
     ];
+    NSDate *today = [NSDate date];
+    self.rangeTo = today;
+    self.rangeFrom = [today dateByAddingTimeInterval:-30 * 86400.0];
 
     [PHPhotoLibrary requestAuthorizationForAccessLevel:PHAccessLevelReadWrite handler:^(PHAuthorizationStatus status) {
         if (status != PHAuthorizationStatusAuthorized) {
@@ -70,7 +86,9 @@ static NSDictionary *ST(NSString *k, NSString *t, double min, double max, double
 - (void)settingsChanged {
     [[APCleaner prefs] synchronize];
     self.pending = nil; // quy tac doi -> phai quet lai
+    self.rangePending = nil;
     [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:3] withRowAnimation:UITableViewRowAnimationNone];
+    [self reloadRange];
 }
 
 #pragma mark - table
@@ -132,6 +150,47 @@ static NSDictionary *ST(NSString *k, NSString *t, double min, double max, double
             cell.selectionStyle = can ? UITableViewCellSelectionStyleDefault : UITableViewCellSelectionStyleNone;
             break;
         }
+        case APRowDate: {
+            cell.textLabel.text = row[@"title"];
+            UIDatePicker *dp = [UIDatePicker new];
+            dp.datePickerMode = UIDatePickerModeDate;
+            dp.preferredDatePickerStyle = UIDatePickerStyleCompact;
+            dp.maximumDate = [NSDate date];
+            dp.date = [row[@"key"] isEqualToString:@"from"] ? self.rangeFrom : self.rangeTo;
+            dp.tag = [row[@"key"] isEqualToString:@"from"] ? 0 : 1;
+            [dp addTarget:self action:@selector(dateChanged:) forControlEvents:UIControlEventValueChanged];
+            [dp sizeToFit];
+            cell.accessoryView = dp;
+            break;
+        }
+        case APRowKind: {
+            UISegmentedControl *seg = [[UISegmentedControl alloc] initWithItems:@[@"Tất cả", @"Ảnh", @"Chụp MH", @"Video"]];
+            seg.selectedSegmentIndex = self.rangeKind;
+            [seg addTarget:self action:@selector(kindChanged:) forControlEvents:UIControlEventValueChanged];
+            seg.translatesAutoresizingMaskIntoConstraints = NO;
+            [cell.contentView addSubview:seg];
+            [NSLayoutConstraint activateConstraints:@[
+                [seg.leadingAnchor constraintEqualToAnchor:cell.contentView.layoutMarginsGuide.leadingAnchor],
+                [seg.trailingAnchor constraintEqualToAnchor:cell.contentView.layoutMarginsGuide.trailingAnchor],
+                [seg.topAnchor constraintEqualToAnchor:cell.contentView.topAnchor constant:8],
+                [seg.bottomAnchor constraintEqualToAnchor:cell.contentView.bottomAnchor constant:-8],
+            ]];
+            break;
+        }
+        case APRowRangeScan: {
+            cell.textLabel.text = self.rangeScanning ? @"Đang quét…" : @"Quét khoảng ngày";
+            cell.textLabel.textColor = self.view.tintColor;
+            if (self.rangePending) cell.detailTextLabel.text = [NSString stringWithFormat:@"%lu mục", (unsigned long)self.rangePending.count];
+            cell.selectionStyle = UITableViewCellSelectionStyleDefault;
+            break;
+        }
+        case APRowRangeDelete: {
+            BOOL can = self.rangePending.count > 0;
+            cell.textLabel.text = can ? [NSString stringWithFormat:@"Xoá %lu mục trong khoảng", (unsigned long)self.rangePending.count] : @"Xoá (quét trước)";
+            cell.textLabel.textColor = can ? UIColor.systemRedColor : UIColor.secondaryLabelColor;
+            cell.selectionStyle = can ? UITableViewCellSelectionStyleDefault : UITableViewCellSelectionStyleNone;
+            break;
+        }
     }
     return cell;
 }
@@ -142,11 +201,76 @@ static NSDictionary *ST(NSString *k, NSString *t, double min, double max, double
         case APRowText: [self editAlbums]; break;
         case APRowScan: [self scan]; break;
         case APRowDelete: [self confirmDelete]; break;
+        case APRowRangeScan: [self rangeScan]; break;
+        case APRowRangeDelete: [self confirmRangeDelete]; break;
         default: break;
     }
 }
 
 #pragma mark - actions
+
+- (void)reloadRange {
+    [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:AP_RANGE_SECTION] withRowAnimation:UITableViewRowAnimationNone];
+}
+
+- (void)dateChanged:(UIDatePicker *)dp {
+    if (dp.tag == 0) self.rangeFrom = dp.date; else self.rangeTo = dp.date;
+    self.rangePending = nil;
+    // reload hang nut, khong reload hang date picker dang mo
+    [self.tableView reloadRowsAtIndexPaths:@[[NSIndexPath indexPathForRow:3 inSection:AP_RANGE_SECTION],
+                                             [NSIndexPath indexPathForRow:4 inSection:AP_RANGE_SECTION]]
+                          withRowAnimation:UITableViewRowAnimationNone];
+}
+
+- (void)kindChanged:(UISegmentedControl *)seg {
+    self.rangeKind = seg.selectedSegmentIndex;
+    self.rangePending = nil;
+    [self.tableView reloadRowsAtIndexPaths:@[[NSIndexPath indexPathForRow:3 inSection:AP_RANGE_SECTION],
+                                             [NSIndexPath indexPathForRow:4 inSection:AP_RANGE_SECTION]]
+                          withRowAnimation:UITableViewRowAnimationNone];
+}
+
+- (void)rangeScan {
+    if (self.rangeScanning) return;
+    if ([self.rangeFrom compare:self.rangeTo] == NSOrderedDescending) {
+        [self alert:@"Sai khoảng ngày" msg:@"\"Từ ngày\" phải trước hoặc bằng \"Đến ngày\"."];
+        return;
+    }
+    self.rangeScanning = YES;
+    [self reloadRange];
+    NSDate *from = self.rangeFrom, *to = self.rangeTo;
+    NSInteger kind = self.rangeKind;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSArray *list = [APCleaner assetsFrom:from to:to type:kind];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self.rangeScanning = NO;
+            self.rangePending = list;
+            [self reloadRange];
+        });
+    });
+}
+
+- (void)confirmRangeDelete {
+    NSArray *list = self.rangePending;
+    if (!list.count) return;
+    NSDateFormatter *f = [NSDateFormatter new];
+    f.dateFormat = @"dd/MM/yyyy";
+    NSString *msg = [NSString stringWithFormat:@"Xoá %lu mục từ %@ đến %@? Chúng sẽ vào \"Đã xoá gần đây\".",
+                     (unsigned long)list.count, [f stringFromDate:self.rangeFrom], [f stringFromDate:self.rangeTo]];
+    UIAlertController *a = [UIAlertController alertControllerWithTitle:@"Xác nhận" message:msg preferredStyle:UIAlertControllerStyleAlert];
+    [a addAction:[UIAlertAction actionWithTitle:@"Huỷ" style:UIAlertActionStyleCancel handler:nil]];
+    [a addAction:[UIAlertAction actionWithTitle:@"Xoá" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *x) {
+        [APCleaner deleteAssets:list completion:^(BOOL ok, NSError *err) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                self.rangePending = nil;
+                [self reloadRange];
+                if (ok) [self alert:@"Xong" msg:[NSString stringWithFormat:@"Đã xoá %lu mục.", (unsigned long)list.count]];
+                else if (err) [self alert:@"Lỗi" msg:err.localizedDescription];
+            });
+        }];
+    }]];
+    [self presentViewController:a animated:YES completion:nil];
+}
 
 - (void)switchChanged:(UISwitch *)sw {
     NSDictionary *row = [self rowAt:[NSIndexPath indexPathForRow:sw.tag % 100 inSection:sw.tag / 100]];

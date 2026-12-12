@@ -104,6 +104,41 @@ static PHPhotoLibrary *gLibrary;
     return out;
 }
 
++ (NSArray<PHAsset *> *)assetsFrom:(NSDate *)from to:(NSDate *)to type:(NSInteger)type {
+    if (!from || !to) return @[];
+    NSCalendar *cal = NSCalendar.currentCalendar;
+    NSDate *start = [cal startOfDayForDate:from];
+    NSDate *end = [cal dateByAddingUnit:NSCalendarUnitDay value:1 toDate:[cal startOfDayForDate:to] options:0];
+    if ([start compare:end] != NSOrderedAscending) return @[];
+
+    NSUserDefaults *d = [self prefs];
+    NSSet *protectedIDs = [self protectedAssetIDs];
+    BOOL skipFav = [d boolForKey:@"skipFavorites"];
+
+    PHFetchOptions *opt = [self fetchOptions];
+    opt.includeHiddenAssets = ![d boolForKey:@"skipHidden"];
+    opt.predicate = [NSPredicate predicateWithFormat:@"creationDate >= %@ AND creationDate < %@", start, end];
+    opt.sortDescriptors = @[[NSSortDescriptor sortDescriptorWithKey:@"creationDate" ascending:YES]];
+
+    NSMutableArray *out = [NSMutableArray array];
+    [[PHAsset fetchAssetsWithOptions:opt] enumerateObjectsUsingBlock:^(PHAsset *a, NSUInteger i, BOOL *stop) {
+        if (skipFav && a.favorite) return;
+        if ([protectedIDs containsObject:a.localIdentifier]) return;
+        BOOL video = a.mediaType == PHAssetMediaTypeVideo;
+        BOOL image = a.mediaType == PHAssetMediaTypeImage;
+        BOOL shot = image && (a.mediaSubtypes & PHAssetMediaSubtypePhotoScreenshot);
+        BOOL ok = NO;
+        switch (type) {
+            case 0: ok = video || image; break;
+            case 1: ok = image && !shot; break;
+            case 2: ok = shot; break;
+            case 3: ok = video; break;
+        }
+        if (ok) [out addObject:a];
+    }];
+    return out;
+}
+
 + (void)deleteAssets:(NSArray<PHAsset *> *)assets completion:(void (^)(BOOL, NSError *))completion {
     if (!assets.count) { if (completion) completion(YES, nil); return; }
     // Anh xoa se vao album "Da xoa gan day" (30 ngay) - co the khoi phuc.
