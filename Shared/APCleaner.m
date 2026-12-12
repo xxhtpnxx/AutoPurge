@@ -2,6 +2,19 @@
 
 @implementation APCleaner
 
+static PHPhotoLibrary *gLibrary;
++ (PHPhotoLibrary *)library { return gLibrary ?: [PHPhotoLibrary sharedPhotoLibrary]; }
++ (void)setLibrary:(PHPhotoLibrary *)lib { gLibrary = lib; }
+
++ (PHFetchOptions *)fetchOptions {
+    PHFetchOptions *o = [PHFetchOptions new];
+    if (gLibrary) {
+        // photoLibrary la property private cua PHFetchOptions
+        @try { [o setValue:gLibrary forKey:@"photoLibrary"]; } @catch (NSException *e) {}
+    }
+    return o;
+}
+
 + (NSUserDefaults *)prefs {
     static NSUserDefaults *d;
     static dispatch_once_t once;
@@ -36,10 +49,10 @@
     PHFetchResult<PHAssetCollection *> *albums =
         [PHAssetCollection fetchAssetCollectionsWithType:PHAssetCollectionTypeAlbum
                                                  subtype:PHAssetCollectionSubtypeAny
-                                                 options:nil];
+                                                 options:[self fetchOptions]];
     [albums enumerateObjectsUsingBlock:^(PHAssetCollection *col, NSUInteger i, BOOL *stop) {
         if (![names containsObject:col.localizedTitle.lowercaseString]) return;
-        PHFetchResult<PHAsset *> *assets = [PHAsset fetchAssetsInAssetCollection:col options:nil];
+        PHFetchResult<PHAsset *> *assets = [PHAsset fetchAssetsInAssetCollection:col options:[self fetchOptions]];
         [assets enumerateObjectsUsingBlock:^(PHAsset *a, NSUInteger j, BOOL *s) {
             [ids addObject:a.localIdentifier];
         }];
@@ -64,7 +77,7 @@
     NSSet *protectedIDs = [self protectedAssetIDs];
     BOOL skipFav = [d boolForKey:@"skipFavorites"];
 
-    PHFetchOptions *opt = [PHFetchOptions new];
+    PHFetchOptions *opt = [self fetchOptions];
     opt.includeHiddenAssets = ![d boolForKey:@"skipHidden"];
     opt.predicate = [NSPredicate predicateWithFormat:@"creationDate < %@", cutoff];
     opt.sortDescriptors = @[[NSSortDescriptor sortDescriptorWithKey:@"creationDate" ascending:YES]];
@@ -94,7 +107,7 @@
 + (void)deleteAssets:(NSArray<PHAsset *> *)assets completion:(void (^)(BOOL, NSError *))completion {
     if (!assets.count) { if (completion) completion(YES, nil); return; }
     // Anh xoa se vao album "Da xoa gan day" (30 ngay) - co the khoi phuc.
-    [[PHPhotoLibrary sharedPhotoLibrary] performChanges:^{
+    [[self library] performChanges:^{
         [PHAssetChangeRequest deleteAssets:assets];
     } completionHandler:^(BOOL success, NSError *error) {
         if (completion) completion(success, error);

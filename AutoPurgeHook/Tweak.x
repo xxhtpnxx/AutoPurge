@@ -7,6 +7,33 @@
 
 static BOOL gRunning = NO;
 
+// Lay thu vien anh ma app Anh dang dung. Tuyet doi khong goi sharedPhotoLibrary
+// (app Anh o che do multi-library -> goi la crash).
+static PHPhotoLibrary *APFindLibrary(void) {
+    Class C = PHPhotoLibrary.class;
+    #pragma clang diagnostic push
+    #pragma clang diagnostic ignored "-Warc-performSelector-leaks"
+    for (NSString *name in @[@"px_deprecated_appPhotoLibrary", @"px_systemPhotoLibrary", @"systemPhotoLibrary"]) {
+        SEL sel = NSSelectorFromString(name);
+        if (![C respondsToSelector:sel]) continue;
+        @try {
+            id lib = [C performSelector:sel];
+            if ([lib isKindOfClass:C]) return lib;
+        } @catch (NSException *e) {}
+    }
+    SEL urlSel = NSSelectorFromString(@"systemPhotoLibraryURL");
+    SEL initSel = NSSelectorFromString(@"initWithPhotoLibraryURL:");
+    if ([C respondsToSelector:urlSel] && [C instancesRespondToSelector:initSel]) {
+        @try {
+            NSURL *url = [C performSelector:urlSel];
+            id lib = url ? [[C alloc] performSelector:initSel withObject:url] : nil;
+            if ([lib isKindOfClass:C]) return lib;
+        } @catch (NSException *e) {}
+    }
+    #pragma clang diagnostic pop
+    return nil;
+}
+
 static UIViewController *APTopVC(void) {
     UIWindow *win = nil;
     for (UIScene *s in UIApplication.sharedApplication.connectedScenes) {
@@ -47,13 +74,33 @@ static void APMaybeRun(void) {
             gRunning = NO;
             return;
         }
-        NSArray<PHAsset *> *list = [APCleaner candidates];
+        PHPhotoLibrary *lib = APFindLibrary();
+        if (!lib) {
+            NSLog(@"[AutoPurge] khong lay duoc thu vien anh trong app Anh -> bo qua");
+            [local setDouble:now forKey:@"APLastRun"];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                gRunning = NO;
+                APShow(@"Chưa tự dọn được trong app Ảnh trên máy này.\nHãy mở app AutoPurge và bấm \"Quét\" → \"Xoá\".");
+            });
+            return;
+        }
+        APCleaner.library = lib;
+        NSArray<PHAsset *> *list = nil;
+        @try {
+            list = [APCleaner candidates];
+        } @catch (NSException *e) {
+            NSLog(@"[AutoPurge] loi khi quet: %@", e);
+            [local setDouble:now forKey:@"APLastRun"];
+            gRunning = NO;
+            return;
+        }
         NSInteger cap = [d integerForKey:@"maxPerRun"];
         if (cap > 0 && (NSInteger)list.count > cap) list = [list subarrayWithRange:NSMakeRange(0, cap)];
         [local setDouble:now forKey:@"APLastRun"];
 
         if (!list.count) { gRunning = NO; return; }
         NSUInteger count = list.count;
+        @try {
         [APCleaner deleteAssets:list completion:^(BOOL ok, NSError *err) {
             dispatch_async(dispatch_get_main_queue(), ^{
                 gRunning = NO;
@@ -62,6 +109,10 @@ static void APMaybeRun(void) {
                 }
             });
         }];
+        } @catch (NSException *e) {
+            NSLog(@"[AutoPurge] loi khi xoa: %@", e);
+            gRunning = NO;
+        }
     });
 }
 

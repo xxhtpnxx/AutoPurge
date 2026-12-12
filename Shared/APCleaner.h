@@ -17,6 +17,10 @@
 
 @interface APCleaner : NSObject
 + (NSUserDefaults *)prefs;
+// Thu vien anh dung de quet/xoa. App AutoPurge: sharedPhotoLibrary.
+// Trong app Anh (Photos) KHONG duoc goi sharedPhotoLibrary -> tweak tu dat thu vien rieng.
+@property (class, nonatomic, strong) PHPhotoLibrary *library;
++ (PHFetchOptions *)fetchOptions;
 // Chay o background thread, khong goi tren main thread.
 + (NSArray<PHAsset *> *)candidates;
 + (void)deleteAssets:(NSArray<PHAsset *> *)assets completion:(void (^)(BOOL ok, NSError *error))completion;
