@@ -10,7 +10,9 @@ SUBPROJECTS += AutoPurgeApp AutoPurgeHook
 include $(THEOS_MAKE_PATH)/aggregate.mk
 
 # Sua ABI arm64e (toolchain Linux danh dau sai -> app Anh crash) roi ky lai
+ifneq ($(MAC_BUILD),1)
 before-package::
 	@for f in $$(find $(THEOS_STAGING_DIR) -name 'AutoPurgeHook.dylib'); do \
 		python3 tools/fix_arm64e.py $$f && $(TARGET_CODESIGN) -S $$f; \
 	done
+endif

@@ -1,0 +1,28 @@
+name: Build macOS (Xcode)
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-13, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Theos
+        run: |
+          git clone --recursive --depth 1 https://github.com/theos/theos.git $HOME/theos
+          git clone -q --depth 1 --filter=blob:none --sparse https://github.com/theos/sdks.git /tmp/sdks
+          cd /tmp/sdks && git sparse-checkout set iPhoneOS16.5.sdk && mv iPhoneOS16.5.sdk $HOME/theos/sdks/
+          brew install ldid make || true
+          echo "THEOS=$HOME/theos" >> $GITHUB_ENV
+      - name: Build
+        run: gmake package FINALPACKAGE=1 MAC_BUILD=1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AutoPurge-mac-${{ matrix.os }}
+          path: packages/*.deb
