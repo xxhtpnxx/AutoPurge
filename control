@@ -1,0 +1,9 @@
+Package: com.xxhtpn.autopurge
+Name: AutoPurge
+Version: 1.0.0
+Architecture: iphoneos-arm64
+Description: Tu dong xoa anh theo thoi gian (anh chup man hinh, anh, video).
+Maintainer: xxhtpn
+Author: xxhtpn
+Section: Tweaks
+Depends: mobilesubstrate (>= 0.9.5000), firmware (>= 15.0)

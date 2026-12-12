@@ -1,0 +1,22 @@
+name: Build AutoPurge
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cai Theos
+        uses: Randomblock1/theos-action@v1
+
+      - name: Build .deb (rootless)
+        run: make package FINALPACKAGE=1
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AutoPurge-deb
+          path: packages/*.deb

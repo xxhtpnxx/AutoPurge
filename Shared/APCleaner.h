@@ -1,0 +1,23 @@
+#import <Foundation/Foundation.h>
+#import <Photos/Photos.h>
+
+#define AP_DOMAIN @"com.xxhtpn.autopurge"
+
+// Cac key cai dat (luu chung trong /var/mobile/Library/Preferences/com.xxhtpn.autopurge.plist)
+//  enabled          BOOL   bat/tat toan bo
+//  autoClean        BOOL   tu don khi mo app Anh (Photos)
+//  intervalHours    int    toi thieu bao nhieu gio giua 2 lan tu don
+//  screenshotDays   int    xoa anh chup man hinh cu hon N ngay (0 = tat)
+//  photoDays        int    xoa anh thuong cu hon N ngay (0 = tat)
+//  videoDays        int    xoa video cu hon N ngay (0 = tat)
+//  skipFavorites    BOOL   khong xoa anh Yeu thich
+//  skipHidden       BOOL   khong xoa anh An
+//  protectedAlbums  string ten album duoc bao ve, cach nhau bang dau phay
+//  maxPerRun        int    so anh toi da moi lan tu don (an toan)
+
+@interface APCleaner : NSObject
++ (NSUserDefaults *)prefs;
+// Chay o background thread, khong goi tren main thread.
++ (NSArray<PHAsset *> *)candidates;
++ (void)deleteAssets:(NSArray<PHAsset *> *)assets completion:(void (^)(BOOL ok, NSError *error))completion;
+@end
