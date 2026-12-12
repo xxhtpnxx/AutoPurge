@@ -1,0 +1,660 @@
+#import "APPickerViewController.h"
+#import "APCleaner.h"
+
+#pragma mark - Cell
+
+@interface APAssetCell : UICollectionViewCell
+@property (nonatomic, strong) UIImageView *imageView;
+@property (nonatomic, strong) UIImageView *check;
+@property (nonatomic, strong) UIView *dim;
+@property (nonatomic, strong) UILabel *badge;
+@property (nonatomic, copy) NSString *assetID;
+@property (nonatomic, assign) PHImageRequestID requestID;
+- (void)setChecked:(BOOL)on;
+@end
+
+@implementation APAssetCell
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (!self) return nil;
+    self.contentView.backgroundColor = UIColor.secondarySystemFillColor;
+    self.contentView.clipsToBounds = YES;
+    self.contentView.layer.cornerRadius = 4;
+
+    _imageView = [[UIImageView alloc] initWithFrame:self.contentView.bounds];
+    _imageView.contentMode = UIViewContentModeScaleAspectFill;
+    _imageView.clipsToBounds = YES;
+    _imageView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [self.contentView addSubview:_imageView];
+
+    _dim = [[UIView alloc] initWithFrame:self.contentView.bounds];
+    _dim.backgroundColor = [UIColor colorWithWhite:0 alpha:0.28];
+    _dim.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [self.contentView addSubview:_dim];
+
+    _badge = [UILabel new];
+    _badge.font = [UIFont systemFontOfSize:11 weight:UIFontWeightSemibold];
+    _badge.textColor = UIColor.whiteColor;
+    _badge.shadowColor = [UIColor colorWithWhite:0 alpha:0.6];
+    _badge.shadowOffset = CGSizeMake(0, 1);
+    _badge.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.contentView addSubview:_badge];
+
+    _check = [UIImageView new];
+    _check.translatesAutoresizingMaskIntoConstraints = NO;
+    _check.layer.shadowColor = UIColor.blackColor.CGColor;
+    _check.layer.shadowOpacity = 0.35;
+    _check.layer.shadowRadius = 2;
+    _check.layer.shadowOffset = CGSizeZero;
+    [self.contentView addSubview:_check];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [_check.trailingAnchor constraintEqualToAnchor:self.contentView.trailingAnchor constant:-5],
+        [_check.bottomAnchor constraintEqualToAnchor:self.contentView.bottomAnchor constant:-5],
+        [_check.widthAnchor constraintEqualToConstant:24],
+        [_check.heightAnchor constraintEqualToConstant:24],
+        [_badge.leadingAnchor constraintEqualToAnchor:self.contentView.leadingAnchor constant:5],
+        [_badge.bottomAnchor constraintEqualToAnchor:self.contentView.bottomAnchor constant:-5],
+    ]];
+    return self;
+}
+
+- (void)setChecked:(BOOL)on {
+    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:22 weight:UIImageSymbolWeightBold];
+    if (on) {
+        UIImageSymbolConfiguration *pal = [UIImageSymbolConfiguration configurationWithPaletteColors:@[UIColor.whiteColor, UIColor.systemRedColor]];
+        _check.image = [UIImage systemImageNamed:@"checkmark.circle.fill" withConfiguration:[cfg configurationByApplyingConfiguration:pal]];
+    } else {
+        _check.image = [[UIImage systemImageNamed:@"circle" withConfiguration:cfg] imageWithTintColor:UIColor.whiteColor renderingMode:UIImageRenderingModeAlwaysOriginal];
+    }
+    _dim.hidden = !on;
+    _imageView.alpha = on ? 1.0 : 0.55; // muc bo chon nhin mo di -> de thay se giu lai
+}
+
+- (void)prepareForReuse {
+    [super prepareForReuse];
+    if (self.requestID) [[PHImageManager defaultManager] cancelImageRequest:self.requestID];
+    self.requestID = 0;
+    self.imageView.image = nil;
+    self.badge.text = nil;
+}
+
+@end
+
+#pragma mark - Header
+
+@interface APGroupHeader : UICollectionReusableView
+@property (nonatomic, strong) UIButton *checkButton;
+@property (nonatomic, strong) UILabel *title;
+@property (nonatomic, strong) UILabel *count;
+@property (nonatomic, strong) UIImageView *chevron;
+@property (nonatomic, copy) void (^onToggleSelect)(void);
+@property (nonatomic, copy) void (^onToggleCollapse)(void);
+@end
+
+@implementation APGroupHeader
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (!self) return nil;
+    self.backgroundColor = UIColor.systemBackgroundColor;
+
+    _checkButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    _checkButton.translatesAutoresizingMaskIntoConstraints = NO;
+    [_checkButton addTarget:self action:@selector(tapCheck) forControlEvents:UIControlEventTouchUpInside];
+
+    _title = [UILabel new];
+    _title.font = [UIFont systemFontOfSize:17 weight:UIFontWeightBold];
+    _title.translatesAutoresizingMaskIntoConstraints = NO;
+
+    _count = [UILabel new];
+    _count.font = [UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
+    _count.textColor = UIColor.secondaryLabelColor;
+    _count.translatesAutoresizingMaskIntoConstraints = NO;
+
+    _chevron = [UIImageView new];
+    _chevron.tintColor = UIColor.tertiaryLabelColor;
+    _chevron.translatesAutoresizingMaskIntoConstraints = NO;
+    _chevron.contentMode = UIViewContentModeCenter;
+
+    [self addSubview:_checkButton];
+    [self addSubview:_title];
+    [self addSubview:_count];
+    [self addSubview:_chevron];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [_checkButton.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:8],
+        [_checkButton.centerYAnchor constraintEqualToAnchor:self.centerYAnchor],
+        [_checkButton.widthAnchor constraintEqualToConstant:40],
+        [_checkButton.heightAnchor constraintEqualToConstant:40],
+        [_title.leadingAnchor constraintEqualToAnchor:_checkButton.trailingAnchor constant:4],
+        [_title.topAnchor constraintEqualToAnchor:self.topAnchor constant:9],
+        [_title.trailingAnchor constraintLessThanOrEqualToAnchor:_chevron.leadingAnchor constant:-8],
+        [_count.leadingAnchor constraintEqualToAnchor:_title.leadingAnchor],
+        [_count.topAnchor constraintEqualToAnchor:_title.bottomAnchor constant:1],
+        [_chevron.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-16],
+        [_chevron.centerYAnchor constraintEqualToAnchor:self.centerYAnchor],
+        [_chevron.widthAnchor constraintEqualToConstant:24],
+    ]];
+
+    UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(tapHeader)];
+    [self addGestureRecognizer:tap];
+    return self;
+}
+
+- (void)setState:(NSInteger)state collapsed:(BOOL)collapsed {
+    // state: 0 = khong chon, 1 = chon mot phan, 2 = chon het
+    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:24 weight:UIImageSymbolWeightSemibold];
+    NSString *name = state == 2 ? @"checkmark.circle.fill" : (state == 1 ? @"minus.circle.fill" : @"circle");
+    UIColor *color = state == 0 ? UIColor.tertiaryLabelColor : UIColor.systemRedColor;
+    [_checkButton setImage:[[UIImage systemImageNamed:name withConfiguration:cfg] imageWithTintColor:color renderingMode:UIImageRenderingModeAlwaysOriginal]
+                  forState:UIControlStateNormal];
+    UIImageSymbolConfiguration *c2 = [UIImageSymbolConfiguration configurationWithPointSize:14 weight:UIImageSymbolWeightSemibold];
+    _chevron.image = [UIImage systemImageNamed:collapsed ? @"chevron.right" : @"chevron.down" withConfiguration:c2];
+}
+
+- (void)tapCheck { if (self.onToggleSelect) self.onToggleSelect(); }
+- (void)tapHeader { if (self.onToggleCollapse) self.onToggleCollapse(); }
+
+@end
+
+#pragma mark - Picker
+
+@interface APPickerViewController () <UICollectionViewDataSource, UICollectionViewDelegateFlowLayout, UIGestureRecognizerDelegate>
+@property (nonatomic, copy) NSArray<PHAsset *> *(^loader)(void);
+@property (nonatomic, strong) NSArray<PHAsset *> *assets;
+@property (nonatomic, strong) NSDictionary<NSString *, NSString *> *folderOf; // assetID -> ten thu muc
+@property (nonatomic, strong) NSArray<NSDictionary *> *groups;               // @{title, assets}
+@property (nonatomic, strong) NSMutableSet<NSString *> *selected;
+@property (nonatomic, strong) NSMutableSet<NSString *> *collapsed;
+@property (nonatomic, assign) NSInteger groupMode; // 0 = thu muc, 1 = ngay
+@property (nonatomic, strong) UICollectionView *collectionView;
+@property (nonatomic, strong) UIActivityIndicatorView *spinner;
+@property (nonatomic, strong) UILabel *emptyLabel;
+@property (nonatomic, strong) UIVisualEffectView *bar;
+@property (nonatomic, strong) UILabel *barLabel;
+@property (nonatomic, strong) UIButton *deleteButton;
+@property (nonatomic, strong) UISegmentedControl *modeControl;
+// keo de chon nhieu
+@property (nonatomic, strong) NSIndexPath *panStart;
+@property (nonatomic, assign) BOOL panMode;
+@property (nonatomic, strong) NSSet<NSString *> *panSnapshot;
+@end
+
+@implementation APPickerViewController
+
+- (instancetype)initWithTitle:(NSString *)title loader:(NSArray<PHAsset *> *(^)(void))loader {
+    self = [super init];
+    if (self) {
+        self.title = title;
+        _loader = [loader copy];
+        _selected = [NSMutableSet set];
+        _collapsed = [NSMutableSet set];
+        self.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeNever;
+    }
+    return self;
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.view.backgroundColor = UIColor.systemBackgroundColor;
+
+    _modeControl = [[UISegmentedControl alloc] initWithItems:@[@"Thư mục", @"Ngày"]];
+    _modeControl.selectedSegmentIndex = 0;
+    [_modeControl addTarget:self action:@selector(modeChanged) forControlEvents:UIControlEventValueChanged];
+    self.navigationItem.titleView = _modeControl;
+    _modeControl.enabled = NO;
+
+    UICollectionViewFlowLayout *layout = [UICollectionViewFlowLayout new];
+    layout.minimumInteritemSpacing = 3;
+    layout.minimumLineSpacing = 3;
+    layout.sectionInset = UIEdgeInsetsMake(2, 6, 14, 6);
+    layout.sectionHeadersPinToVisibleBounds = YES;
+
+    _collectionView = [[UICollectionView alloc] initWithFrame:self.view.bounds collectionViewLayout:layout];
+    _collectionView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    _collectionView.backgroundColor = UIColor.systemBackgroundColor;
+    _collectionView.dataSource = self;
+    _collectionView.delegate = self;
+    _collectionView.alwaysBounceVertical = YES;
+    [_collectionView registerClass:APAssetCell.class forCellWithReuseIdentifier:@"c"];
+    [_collectionView registerClass:APGroupHeader.class forSupplementaryViewOfKind:UICollectionElementKindSectionHeader withReuseIdentifier:@"h"];
+    [self.view addSubview:_collectionView];
+
+    UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(pan:)];
+    pan.delegate = self;
+    [_collectionView addGestureRecognizer:pan];
+
+    [self buildBar];
+
+    _spinner = [[UIActivityIndicatorView alloc] initWithFrame:CGRectZero]; _spinner.activityIndicatorViewStyle = UIActivityIndicatorViewStyleLarge;
+    _spinner.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.view addSubview:_spinner];
+    _emptyLabel = [UILabel new];
+    _emptyLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    _emptyLabel.textColor = UIColor.secondaryLabelColor;
+    _emptyLabel.textAlignment = NSTextAlignmentCenter;
+    _emptyLabel.numberOfLines = 0;
+    _emptyLabel.text = @"Đang quét…";
+    [self.view addSubview:_emptyLabel];
+    [NSLayoutConstraint activateConstraints:@[
+        [_spinner.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],
+        [_spinner.centerYAnchor constraintEqualToAnchor:self.view.centerYAnchor constant:-30],
+        [_emptyLabel.topAnchor constraintEqualToAnchor:_spinner.bottomAnchor constant:14],
+        [_emptyLabel.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:30],
+        [_emptyLabel.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-30],
+    ]];
+    [_spinner startAnimating];
+
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSArray<PHAsset *> *list = self.loader ? self.loader() : @[];
+        NSDictionary *folders = [self buildFolderMap:list];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self.assets = list;
+            self.folderOf = folders;
+            for (PHAsset *a in list) [self.selected addObject:a.localIdentifier];
+            [self.spinner stopAnimating];
+            self.emptyLabel.hidden = list.count > 0;
+            self.emptyLabel.text = @"Không có mục nào khớp.\nẢnh Yêu thích / Ẩn / album được giữ đã được bỏ qua.";
+            self.modeControl.enabled = list.count > 0;
+            [self regroup];
+        });
+    });
+}
+
+#pragma mark - data
+
+// Moi anh gan vao 1 thu muc: album nguoi dung (Facebook, Zalo, ...) neu co,
+// neu khong thi theo loai: Anh chup man hinh / Video / Thu vien.
+- (NSDictionary *)buildFolderMap:(NSArray<PHAsset *> *)list {
+    NSMutableSet *ids = [NSMutableSet set];
+    for (PHAsset *a in list) [ids addObject:a.localIdentifier];
+    NSMutableDictionary *map = [NSMutableDictionary dictionary];
+    if (!ids.count) return map;
+
+    PHFetchResult<PHAssetCollection *> *albums =
+        [PHAssetCollection fetchAssetCollectionsWithType:PHAssetCollectionTypeAlbum subtype:PHAssetCollectionSubtypeAny options:[APCleaner fetchOptions]];
+    [albums enumerateObjectsUsingBlock:^(PHAssetCollection *col, NSUInteger i, BOOL *stop) {
+        NSString *name = col.localizedTitle.length ? col.localizedTitle : @"Album";
+        [[PHAsset fetchAssetsInAssetCollection:col options:[APCleaner fetchOptions]] enumerateObjectsUsingBlock:^(PHAsset *a, NSUInteger j, BOOL *s) {
+            if ([ids containsObject:a.localIdentifier] && !map[a.localIdentifier]) map[a.localIdentifier] = name;
+        }];
+    }];
+    for (PHAsset *a in list) {
+        if (map[a.localIdentifier]) continue;
+        if (a.mediaType == PHAssetMediaTypeVideo) map[a.localIdentifier] = @"Video";
+        else if (a.mediaSubtypes & PHAssetMediaSubtypePhotoScreenshot) map[a.localIdentifier] = @"Ảnh chụp màn hình";
+        else map[a.localIdentifier] = @"Thư viện (không thuộc album)";
+    }
+    return map;
+}
+
+- (void)regroup {
+    NSMutableDictionary<NSString *, NSMutableArray *> *buckets = [NSMutableDictionary dictionary];
+    NSMutableArray<NSString *> *order = [NSMutableArray array];
+    NSDateFormatter *f = [NSDateFormatter new];
+    f.locale = [NSLocale localeWithLocaleIdentifier:@"vi_VN"];
+    f.dateFormat = @"EEEE, dd/MM/yyyy";
+
+    NSArray *sorted = self.groupMode == 1
+        ? [self.assets sortedArrayUsingDescriptors:@[[NSSortDescriptor sortDescriptorWithKey:@"creationDate" ascending:NO]]]
+        : self.assets;
+    for (PHAsset *a in sorted) {
+        NSString *key = self.groupMode == 0 ? (self.folderOf[a.localIdentifier] ?: @"Khác")
+                                            : (a.creationDate ? [f stringFromDate:a.creationDate].capitalizedString : @"Không rõ ngày");
+        if (!buckets[key]) { buckets[key] = [NSMutableArray array]; [order addObject:key]; }
+        [buckets[key] addObject:a];
+    }
+    if (self.groupMode == 0) {
+        // thu muc nhieu anh len truoc
+        [order sortUsingComparator:^NSComparisonResult(NSString *x, NSString *y) {
+            return [@(buckets[y].count) compare:@(buckets[x].count)];
+        }];
+    }
+    NSMutableArray *groups = [NSMutableArray array];
+    for (NSString *k in order) [groups addObject:@{@"title": k, @"assets": buckets[k]}];
+    self.groups = groups;
+    [self.collectionView reloadData];
+    [self updateBar];
+}
+
+- (void)modeChanged {
+    self.groupMode = self.modeControl.selectedSegmentIndex;
+    [self.collapsed removeAllObjects];
+    [self regroup];
+}
+
+- (PHAsset *)assetAt:(NSIndexPath *)ip { return self.groups[ip.section][@"assets"][ip.item]; }
+
+- (NSInteger)stateForGroup:(NSInteger)s {
+    NSArray<PHAsset *> *list = self.groups[s][@"assets"];
+    NSUInteger n = 0;
+    for (PHAsset *a in list) if ([self.selected containsObject:a.localIdentifier]) n++;
+    return n == 0 ? 0 : (n == list.count ? 2 : 1);
+}
+
+#pragma mark - bottom bar
+
+- (void)buildBar {
+    _bar = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemChromeMaterial]];
+    _bar.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.view addSubview:_bar];
+
+    _barLabel = [UILabel new];
+    _barLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightMedium];
+    _barLabel.textColor = UIColor.secondaryLabelColor;
+    _barLabel.translatesAutoresizingMaskIntoConstraints = NO;
+
+    UIButtonConfiguration *cfg = [UIButtonConfiguration filledButtonConfiguration];
+    cfg.baseBackgroundColor = UIColor.systemRedColor;
+    cfg.cornerStyle = UIButtonConfigurationCornerStyleLarge;
+    cfg.image = [UIImage systemImageNamed:@"trash.fill"];
+    cfg.imagePadding = 6;
+    _deleteButton = [UIButton buttonWithConfiguration:cfg primaryAction:nil];
+    _deleteButton.translatesAutoresizingMaskIntoConstraints = NO;
+    [_deleteButton addTarget:self action:@selector(confirmDelete) forControlEvents:UIControlEventTouchUpInside];
+
+    UIButton *all = [UIButton buttonWithType:UIButtonTypeSystem];
+    all.translatesAutoresizingMaskIntoConstraints = NO;
+    [all setTitle:@"Chọn / bỏ tất cả" forState:UIControlStateNormal];
+    all.titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
+    [all addTarget:self action:@selector(toggleAll) forControlEvents:UIControlEventTouchUpInside];
+
+    [_bar.contentView addSubview:_barLabel];
+    [_bar.contentView addSubview:all];
+    [_bar.contentView addSubview:_deleteButton];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [_bar.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
+        [_bar.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
+        [_bar.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
+        [all.leadingAnchor constraintEqualToAnchor:_bar.contentView.leadingAnchor constant:16],
+        [all.topAnchor constraintEqualToAnchor:_bar.contentView.topAnchor constant:10],
+        [_barLabel.trailingAnchor constraintEqualToAnchor:_bar.contentView.trailingAnchor constant:-16],
+        [_barLabel.centerYAnchor constraintEqualToAnchor:all.centerYAnchor],
+        [_deleteButton.leadingAnchor constraintEqualToAnchor:_bar.contentView.leadingAnchor constant:16],
+        [_deleteButton.trailingAnchor constraintEqualToAnchor:_bar.contentView.trailingAnchor constant:-16],
+        [_deleteButton.topAnchor constraintEqualToAnchor:all.bottomAnchor constant:8],
+        [_deleteButton.heightAnchor constraintEqualToConstant:50],
+        [_deleteButton.bottomAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.bottomAnchor constant:-8],
+    ]];
+}
+
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    UIEdgeInsets inset = self.collectionView.contentInset;
+    inset.bottom = self.bar.frame.size.height - self.view.safeAreaInsets.bottom + 8;
+    self.collectionView.contentInset = inset;
+    self.collectionView.verticalScrollIndicatorInsets = inset;
+}
+
+- (void)updateBar {
+    NSUInteger n = self.selected.count;
+    self.barLabel.text = [NSString stringWithFormat:@"Đã chọn %lu / %lu", (unsigned long)n, (unsigned long)self.assets.count];
+    UIButtonConfiguration *cfg = self.deleteButton.configuration;
+    NSAttributedString *t = [[NSAttributedString alloc] initWithString:(n ? [NSString stringWithFormat:@"Xoá %lu mục đã chọn", (unsigned long)n] : @"Chưa chọn mục nào")
+                                                            attributes:@{NSFontAttributeName: [UIFont systemFontOfSize:17 weight:UIFontWeightBold]}];
+    cfg.attributedTitle = [[NSAttributedString alloc] initWithAttributedString:t];
+    self.deleteButton.configuration = cfg;
+    self.deleteButton.enabled = n > 0;
+}
+
+- (void)refreshVisible {
+    for (NSIndexPath *ip in self.collectionView.indexPathsForVisibleItems) {
+        APAssetCell *c = (APAssetCell *)[self.collectionView cellForItemAtIndexPath:ip];
+        [c setChecked:[self.selected containsObject:[self assetAt:ip].localIdentifier]];
+    }
+    for (NSIndexPath *ip in [self.collectionView indexPathsForVisibleSupplementaryElementsOfKind:UICollectionElementKindSectionHeader]) {
+        APGroupHeader *h = (APGroupHeader *)[self.collectionView supplementaryViewForElementKind:UICollectionElementKindSectionHeader atIndexPath:ip];
+        [h setState:[self stateForGroup:ip.section] collapsed:[self.collapsed containsObject:self.groups[ip.section][@"title"]]];
+    }
+    [self updateBar];
+}
+
+#pragma mark - actions
+
+- (void)toggleAll {
+    if (self.selected.count == self.assets.count) [self.selected removeAllObjects];
+    else for (PHAsset *a in self.assets) [self.selected addObject:a.localIdentifier];
+    [[UISelectionFeedbackGenerator new] selectionChanged];
+    [self refreshVisible];
+}
+
+- (void)toggleGroup:(NSInteger)s {
+    BOOL selectAll = [self stateForGroup:s] != 2;
+    for (PHAsset *a in self.groups[s][@"assets"]) {
+        if (selectAll) [self.selected addObject:a.localIdentifier];
+        else [self.selected removeObject:a.localIdentifier];
+    }
+    [[UISelectionFeedbackGenerator new] selectionChanged];
+    [self refreshVisible];
+}
+
+- (void)toggleCollapse:(NSInteger)s {
+    NSString *t = self.groups[s][@"title"];
+    if ([self.collapsed containsObject:t]) [self.collapsed removeObject:t];
+    else [self.collapsed addObject:t];
+    [UIView performWithoutAnimation:^{
+        [self.collectionView reloadSections:[NSIndexSet indexSetWithIndex:s]];
+    }];
+}
+
+- (void)confirmDelete {
+    NSMutableArray<PHAsset *> *list = [NSMutableArray array];
+    for (PHAsset *a in self.assets) if ([self.selected containsObject:a.localIdentifier]) [list addObject:a];
+    if (!list.count) return;
+
+    UIAlertController *a = [UIAlertController alertControllerWithTitle:[NSString stringWithFormat:@"Xoá %lu mục?", (unsigned long)list.count]
+                                                               message:@"Các mục sẽ vào \"Đã xoá gần đây\" và có thể khôi phục trong 30 ngày."
+                                                        preferredStyle:UIAlertControllerStyleActionSheet];
+    [a addAction:[UIAlertAction actionWithTitle:[NSString stringWithFormat:@"Xoá %lu mục", (unsigned long)list.count] style:UIAlertActionStyleDestructive handler:^(UIAlertAction *x) {
+        [APCleaner deleteAssets:list completion:^(BOOL ok, NSError *err) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (!ok) {
+                    if (err) [self showAlert:@"Không xoá được" message:err.localizedDescription];
+                    return;
+                }
+                NSUserDefaults *d = [APCleaner prefs];
+                [d setInteger:[d integerForKey:@"totalDeleted"] + list.count forKey:@"totalDeleted"];
+                NSSet *gone = [NSSet setWithArray:[list valueForKey:@"localIdentifier"]];
+                NSMutableArray *left = [NSMutableArray array];
+                for (PHAsset *p in self.assets) if (![gone containsObject:p.localIdentifier]) [left addObject:p];
+                self.assets = left;
+                [self.selected minusSet:gone];
+                [self regroup];
+                [[UINotificationFeedbackGenerator new] notificationOccurred:UINotificationFeedbackTypeSuccess];
+                if (!left.count) {
+                    self.emptyLabel.hidden = NO;
+                    self.emptyLabel.text = [NSString stringWithFormat:@"Đã xoá %lu mục ✓", (unsigned long)list.count];
+                } else {
+                    [self showAlert:@"Xong" message:[NSString stringWithFormat:@"Đã xoá %lu mục. Còn %lu mục bạn giữ lại.", (unsigned long)list.count, (unsigned long)left.count]];
+                }
+            });
+        }];
+    }]];
+    [a addAction:[UIAlertAction actionWithTitle:@"Huỷ" style:UIAlertActionStyleCancel handler:nil]];
+    a.popoverPresentationController.sourceView = self.deleteButton;
+    [self presentViewController:a animated:YES completion:nil];
+}
+
+- (void)showAlert:(NSString *)t message:(NSString *)m {
+    UIAlertController *a = [UIAlertController alertControllerWithTitle:t message:m preferredStyle:UIAlertControllerStyleAlert];
+    [a addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+    [self presentViewController:a animated:YES completion:nil];
+}
+
+#pragma mark - collection
+
+- (NSInteger)numberOfSectionsInCollectionView:(UICollectionView *)cv { return self.groups.count; }
+
+- (NSInteger)collectionView:(UICollectionView *)cv numberOfItemsInSection:(NSInteger)s {
+    if ([self.collapsed containsObject:self.groups[s][@"title"]]) return 0;
+    return ((NSArray *)self.groups[s][@"assets"]).count;
+}
+
+- (CGSize)collectionView:(UICollectionView *)cv layout:(UICollectionViewLayout *)l sizeForItemAtIndexPath:(NSIndexPath *)ip {
+    CGFloat w = cv.bounds.size.width - 12;
+    CGFloat side = floor((w - 3 * 3) / 4);
+    return CGSizeMake(side, side);
+}
+
+- (CGSize)collectionView:(UICollectionView *)cv layout:(UICollectionViewLayout *)l referenceSizeForHeaderInSection:(NSInteger)s {
+    return CGSizeMake(cv.bounds.size.width, 58);
+}
+
+- (UICollectionReusableView *)collectionView:(UICollectionView *)cv viewForSupplementaryElementOfKind:(NSString *)kind atIndexPath:(NSIndexPath *)ip {
+    APGroupHeader *h = [cv dequeueReusableSupplementaryViewOfKind:kind withReuseIdentifier:@"h" forIndexPath:ip];
+    NSDictionary *g = self.groups[ip.section];
+    NSArray<PHAsset *> *list = g[@"assets"];
+    NSUInteger photos = 0, videos = 0, sel = 0;
+    for (PHAsset *a in list) {
+        if (a.mediaType == PHAssetMediaTypeVideo) videos++; else photos++;
+        if ([self.selected containsObject:a.localIdentifier]) sel++;
+    }
+    NSMutableArray *parts = [NSMutableArray array];
+    if (photos) [parts addObject:[NSString stringWithFormat:@"%lu ảnh", (unsigned long)photos]];
+    if (videos) [parts addObject:[NSString stringWithFormat:@"%lu video", (unsigned long)videos]];
+    [parts addObject:[NSString stringWithFormat:@"chọn %lu", (unsigned long)sel]];
+
+    h.title.text = g[@"title"];
+    h.count.text = [parts componentsJoinedByString:@" · "];
+    [h setState:[self stateForGroup:ip.section] collapsed:[self.collapsed containsObject:g[@"title"]]];
+    __weak typeof(self) ws = self;
+    NSInteger s = ip.section;
+    h.onToggleSelect = ^{ [ws toggleGroup:s]; [ws.collectionView reloadSections:[NSIndexSet indexSetWithIndex:s]]; };
+    h.onToggleCollapse = ^{ [ws toggleCollapse:s]; };
+    return h;
+}
+
+- (UICollectionViewCell *)collectionView:(UICollectionView *)cv cellForItemAtIndexPath:(NSIndexPath *)ip {
+    APAssetCell *c = [cv dequeueReusableCellWithReuseIdentifier:@"c" forIndexPath:ip];
+    PHAsset *a = [self assetAt:ip];
+    c.assetID = a.localIdentifier;
+    [c setChecked:[self.selected containsObject:a.localIdentifier]];
+
+    if (a.mediaType == PHAssetMediaTypeVideo) {
+        NSInteger sec = (NSInteger)round(a.duration);
+        c.badge.text = [NSString stringWithFormat:@"▶︎ %ld:%02ld", (long)(sec / 60), (long)(sec % 60)];
+    } else if (a.mediaSubtypes & PHAssetMediaSubtypePhotoScreenshot) {
+        c.badge.text = @"Chụp MH";
+    }
+
+    CGFloat scale = UIScreen.mainScreen.scale;
+    CGSize size = [self collectionView:cv layout:cv.collectionViewLayout sizeForItemAtIndexPath:ip];
+    PHImageRequestOptions *o = [PHImageRequestOptions new];
+    o.deliveryMode = PHImageRequestOptionsDeliveryModeOpportunistic;
+    o.resizeMode = PHImageRequestOptionsResizeModeFast;
+    o.networkAccessAllowed = YES;
+    NSString *aid = a.localIdentifier;
+    __weak APAssetCell *wc = c;
+    c.requestID = [[PHImageManager defaultManager] requestImageForAsset:a
+                                                             targetSize:CGSizeMake(size.width * scale, size.height * scale)
+                                                            contentMode:PHImageContentModeAspectFill
+                                                                options:o
+                                                          resultHandler:^(UIImage *img, NSDictionary *info) {
+        if ([wc.assetID isEqualToString:aid] && img) wc.imageView.image = img;
+    }];
+    return c;
+}
+
+- (void)collectionView:(UICollectionView *)cv didSelectItemAtIndexPath:(NSIndexPath *)ip {
+    [cv deselectItemAtIndexPath:ip animated:NO];
+    NSString *aid = [self assetAt:ip].localIdentifier;
+    if ([self.selected containsObject:aid]) [self.selected removeObject:aid]; else [self.selected addObject:aid];
+    [[UISelectionFeedbackGenerator new] selectionChanged];
+    [self refreshVisible];
+}
+
+// Giu lau: xem anh lon + menu nhanh
+- (UIContextMenuConfiguration *)collectionView:(UICollectionView *)cv contextMenuConfigurationForItemAtIndexPath:(NSIndexPath *)ip point:(CGPoint)point {
+    PHAsset *a = [self assetAt:ip];
+    NSString *aid = a.localIdentifier;
+    __weak typeof(self) ws = self;
+    return [UIContextMenuConfiguration configurationWithIdentifier:nil previewProvider:^UIViewController *{
+        UIViewController *vc = [UIViewController new];
+        UIImageView *iv = [UIImageView new];
+        iv.contentMode = UIViewContentModeScaleAspectFit;
+        iv.backgroundColor = UIColor.blackColor;
+        vc.view = iv;
+        CGFloat w = MAX(1, a.pixelWidth), h = MAX(1, a.pixelHeight);
+        CGFloat maxW = UIScreen.mainScreen.bounds.size.width - 40, maxH = UIScreen.mainScreen.bounds.size.height * 0.6;
+        CGFloat k = MIN(maxW / w, maxH / h);
+        vc.preferredContentSize = CGSizeMake(w * k, h * k);
+        PHImageRequestOptions *o = [PHImageRequestOptions new];
+        o.deliveryMode = PHImageRequestOptionsDeliveryModeOpportunistic;
+        o.networkAccessAllowed = YES;
+        [[PHImageManager defaultManager] requestImageForAsset:a targetSize:CGSizeMake(1200, 1200) contentMode:PHImageContentModeAspectFit options:o resultHandler:^(UIImage *img, NSDictionary *info) {
+            if (img) iv.image = img;
+        }];
+        return vc;
+    } actionProvider:^UIMenu *(NSArray<UIMenuElement *> *suggested) {
+        BOOL on = [ws.selected containsObject:aid];
+        UIAction *toggle = [UIAction actionWithTitle:on ? @"Bỏ chọn (giữ lại ảnh này)" : @"Chọn để xoá"
+                                               image:[UIImage systemImageNamed:on ? @"circle" : @"checkmark.circle"]
+                                          identifier:nil handler:^(UIAction *x) {
+            if (on) [ws.selected removeObject:aid]; else [ws.selected addObject:aid];
+            [ws refreshVisible];
+        }];
+        UIAction *group = [UIAction actionWithTitle:@"Chọn / bỏ cả nhóm này"
+                                              image:[UIImage systemImageNamed:@"folder"]
+                                         identifier:nil handler:^(UIAction *x) {
+            [ws toggleGroup:ip.section];
+        }];
+        NSDateFormatter *f = [NSDateFormatter new];
+        f.dateFormat = @"HH:mm · dd/MM/yyyy";
+        UIAction *info = [UIAction actionWithTitle:[NSString stringWithFormat:@"%@ · %ld×%ld", a.creationDate ? [f stringFromDate:a.creationDate] : @"?", (long)a.pixelWidth, (long)a.pixelHeight]
+                                             image:[UIImage systemImageNamed:@"info.circle"] identifier:nil handler:^(UIAction *x) {}];
+        info.attributes = UIMenuElementAttributesDisabled;
+        return [UIMenu menuWithTitle:@"" children:@[toggle, group, info]];
+    }];
+}
+
+#pragma mark - keo de chon nhieu
+
+- (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)g {
+    if (![g isKindOfClass:UIPanGestureRecognizer.class]) return YES;
+    CGPoint v = [(UIPanGestureRecognizer *)g velocityInView:self.collectionView];
+    return fabs(v.x) > fabs(v.y) * 1.2; // chi bat khi vuot ngang, de cuon doc van binh thuong
+}
+
+- (NSInteger)flatIndex:(NSIndexPath *)ip {
+    NSInteger n = 0;
+    for (NSInteger s = 0; s < ip.section; s++) n += [self.collectionView numberOfItemsInSection:s];
+    return n + ip.item;
+}
+
+- (void)pan:(UIPanGestureRecognizer *)g {
+    NSIndexPath *ip = [self.collectionView indexPathForItemAtPoint:[g locationInView:self.collectionView]];
+    if (g.state == UIGestureRecognizerStateBegan) {
+        if (!ip) return;
+        self.panStart = ip;
+        self.panMode = ![self.selected containsObject:[self assetAt:ip].localIdentifier];
+        self.panSnapshot = [self.selected copy];
+    }
+    if ((g.state == UIGestureRecognizerStateBegan || g.state == UIGestureRecognizerStateChanged) && ip && self.panStart) {
+        NSInteger a = [self flatIndex:self.panStart], b = [self flatIndex:ip];
+        NSInteger lo = MIN(a, b), hi = MAX(a, b);
+        NSMutableSet *sel = [self.panSnapshot mutableCopy];
+        NSInteger idx = 0;
+        for (NSInteger s = 0; s < self.groups.count; s++) {
+            NSInteger cnt = [self.collectionView numberOfItemsInSection:s];
+            for (NSInteger i = 0; i < cnt; i++, idx++) {
+                if (idx < lo || idx > hi) continue;
+                NSString *aid = [self.groups[s][@"assets"][i] localIdentifier];
+                if (self.panMode) [sel addObject:aid]; else [sel removeObject:aid];
+            }
+        }
+        if (![sel isEqualToSet:self.selected]) {
+            self.selected = sel;
+            [[UISelectionFeedbackGenerator new] selectionChanged];
+            [self refreshVisible];
+        }
+    }
+    if (g.state == UIGestureRecognizerStateEnded || g.state == UIGestureRecognizerStateCancelled) {
+        self.panStart = nil;
+        self.panSnapshot = nil;
+    }
+}
+
+@end

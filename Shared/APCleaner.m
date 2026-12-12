@@ -31,6 +31,10 @@ static PHPhotoLibrary *gLibrary;
             @"skipHidden": @YES,
             @"protectedAlbums": @"",
             @"maxPerRun": @300,
+            @"rangeFrom": [NSDate dateWithTimeIntervalSinceNow:-30 * 86400.0],
+            @"rangeTo": [NSDate date],
+            @"rangeKind": @0,
+            @"totalDeleted": @0,
         }];
     });
     return d;
