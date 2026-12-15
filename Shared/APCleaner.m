@@ -35,6 +35,8 @@ static PHPhotoLibrary *gLibrary;
             @"rangeTo": [NSDate date],
             @"rangeKind": @0,
             @"totalDeleted": @0,
+            @"dupLevel": @1,
+            @"dupScope": @0,
         }];
     });
     return d;

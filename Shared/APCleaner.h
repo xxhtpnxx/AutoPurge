@@ -23,6 +23,7 @@
 + (PHFetchOptions *)fetchOptions;
 // Chay o background thread, khong goi tren main thread.
 + (NSArray<PHAsset *> *)candidates;
++ (NSSet<NSString *> *)protectedAssetIDs;
 // Xoa theo khoang ngay (tinh tron ngay: tu 00:00 cua `from` den 23:59 cua `to`).
 // type: 0 = tat ca, 1 = anh thuong, 2 = anh chup man hinh, 3 = video
 // Van ton trong: giu Yeu thich / An / album bao ve.

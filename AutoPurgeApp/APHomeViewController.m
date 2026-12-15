@@ -1,6 +1,7 @@
 #import "APHomeViewController.h"
 #import "APPickerViewController.h"
 #import "APCleaner.h"
+#import "APDupFinder.h"
 #import <Photos/Photos.h>
 
 #define C(r, g, b) [UIColor colorWithRed:(r) / 255.0 green:(g) / 255.0 blue:(b) / 255.0 alpha:1]
@@ -22,7 +23,7 @@ static NSString *APDays(NSInteger d) { return d > 0 ? [NSString stringWithFormat
     UIImage *icon = [UIImage imageNamed:@"AppIcon60x60"] ?: APIconImage(@"photo.on.rectangle", UIColor.systemOrangeColor);
     NSString *foot = [NSString stringWithFormat:@"%@ · iOS %@ · v%@", UIDevice.currentDevice.model, UIDevice.currentDevice.systemVersion, ver];
     self.tableView.tableHeaderView = [[APHeaderView alloc] initWithTitle:@"AutoPurge"
-                                                                subtitle:@"Tự dọn ảnh · Khoảng ngày · Chọn theo thư mục"
+                                                                subtitle:@"Tự dọn · Ảnh trùng · Khoảng ngày · Thư mục"
                                                                   footer:foot
                                                                     icon:icon];
     [self buildSections];
@@ -106,6 +107,25 @@ static NSString *APDays(NSInteger d) { return d > 0 ? [NSString stringWithFormat
         [from.navigationController pushViewController:f animated:YES];
     };
 
+    APActionBlock dups = ^(UIViewController *from) {
+        APFormViewController *f = [[APFormViewController alloc] initWithTitle:@"Tìm ảnh trùng"];
+        f.sections = @[
+            @{@"header": @"Mức giống", @"footer": @"Y hệt: ảnh lưu lại nhiều lần (cùng kích thước). Rất giống: thêm ảnh nén lại, chụp liên tiếp gần như nhau. Giống: bắt rộng hơn, nên xem kỹ trước khi xoá.",
+              @"rows": @[APSegmentRow(@"dupLevel", @[@"Y hệt", @"Rất giống", @"Giống"])]},
+            @{@"header": @"Phạm vi quét", @"footer": @"\"Khoảng ngày\" dùng ngày đã chọn ở mục Xoá theo khoảng ngày. Chỉ quét ảnh (không quét video). Ảnh chỉ có trên iCloud sẽ bỏ qua.",
+              @"rows": @[APSegmentRow(@"dupScope", @[@"Tất cả", @"30 ngày", @"Khoảng ngày"])]},
+            @{@"footer": @"Mỗi nhóm tự giữ lại 1 ảnh tốt nhất (Yêu thích → nét nhất → cũ nhất), các ảnh còn lại được tick sẵn. Lần quét sau nhanh hơn nhờ bộ nhớ đệm.",
+              @"rows": @[APActionRow(@"Quét ảnh trùng", NO, ^(UIViewController *x) {
+                  NSInteger level = [d integerForKey:@"dupLevel"], scope = [d integerForKey:@"dupScope"];
+                  APPickerViewController *p = [[APPickerViewController alloc] initWithTitle:@"Ảnh trùng" groupLoader:^NSDictionary *(void (^progress)(NSUInteger, NSUInteger)) {
+                      return [APDupFinder findWithLevel:level scope:scope progress:progress];
+                  }];
+                  [x.navigationController pushViewController:p animated:YES];
+              })]},
+        ];
+        [from.navigationController pushViewController:f animated:YES];
+    };
+
     self.sections = @[
         @{@"rows": @[APSwitchRow(@"enabled", @"Bật / Tắt toàn bộ AutoPurge", nil, nil)]},
         @{@"header": @"Tính năng",
@@ -113,6 +133,7 @@ static NSString *APDays(NSInteger d) { return d > 0 ? [NSString stringWithFormat
               APNavRow(@"Dọn ảnh hết hạn", @"sparkles", C(175, 82, 222), nil, ^(UIViewController *from) {
                   [ws openPicker:@"Ảnh hết hạn" loader:^NSArray<PHAsset *> *{ return [APCleaner candidates]; } from:from];
               }),
+              APNavRow(@"Tìm ảnh trùng", @"square.on.square", C(0, 199, 190), nil, dups),
               APNavRow(@"Xoá theo khoảng ngày", @"calendar", C(255, 59, 48), nil, range),
               APNavRow(@"Quy tắc tự dọn", @"clock.arrow.circlepath", C(255, 149, 0), ^NSString *{
                   return [NSString stringWithFormat:@"MH %@ · Ảnh %@ · Video %@", APDays([d integerForKey:@"screenshotDays"]),

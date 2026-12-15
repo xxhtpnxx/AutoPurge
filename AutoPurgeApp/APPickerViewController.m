@@ -39,6 +39,8 @@
     _badge.shadowColor = [UIColor colorWithWhite:0 alpha:0.6];
     _badge.shadowOffset = CGSizeMake(0, 1);
     _badge.translatesAutoresizingMaskIntoConstraints = NO;
+    _badge.layer.cornerRadius = 4;
+    _badge.layer.masksToBounds = YES;
     [self.contentView addSubview:_badge];
 
     _check = [UIImageView new];
@@ -78,6 +80,7 @@
     self.requestID = 0;
     self.imageView.image = nil;
     self.badge.text = nil;
+    self.badge.backgroundColor = nil;
 }
 
 @end
@@ -163,6 +166,9 @@
 
 @interface APPickerViewController () <UICollectionViewDataSource, UICollectionViewDelegateFlowLayout, UIGestureRecognizerDelegate>
 @property (nonatomic, copy) NSArray<PHAsset *> *(^loader)(void);
+@property (nonatomic, copy) NSDictionary *(^groupLoader)(void (^)(NSUInteger, NSUInteger));
+@property (nonatomic, strong) NSArray<NSDictionary *> *fixedGroups;
+@property (nonatomic, strong) NSSet<NSString *> *keepIDs;
 @property (nonatomic, strong) NSArray<PHAsset *> *assets;
 @property (nonatomic, strong) NSDictionary<NSString *, NSString *> *folderOf; // assetID -> ten thu muc
 @property (nonatomic, strong) NSArray<NSDictionary *> *groups;               // @{title, assets}
@@ -193,6 +199,12 @@
         _collapsed = [NSMutableSet set];
         self.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeNever;
     }
+    return self;
+}
+
+- (instancetype)initWithTitle:(NSString *)title groupLoader:(NSDictionary *(^)(void (^)(NSUInteger, NSUInteger)))loader {
+    self = [self initWithTitle:title loader:nil];
+    if (self) _groupLoader = [loader copy];
     return self;
 }
 
@@ -247,6 +259,8 @@
     ]];
     [_spinner startAnimating];
 
+    if (self.groupLoader) { [self loadGroups]; return; }
+
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         NSArray<PHAsset *> *list = self.loader ? self.loader() : @[];
         NSDictionary *folders = [self buildFolderMap:list];
@@ -264,6 +278,36 @@
 }
 
 #pragma mark - data
+
+- (void)loadGroups {
+    self.navigationItem.titleView = nil;
+    self.emptyLabel.text = @"Đang phân tích ảnh…";
+    __weak typeof(self) ws = self;
+    __block CFAbsoluteTime last = 0;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSDictionary *r = ws.groupLoader(^(NSUInteger done, NSUInteger total) {
+            CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+            if (now - last < 0.1 && done < total) return;
+            last = now;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                ws.emptyLabel.text = [NSString stringWithFormat:@"Đang phân tích ảnh…\n%lu / %lu  (%.0f%%)",
+                                      (unsigned long)done, (unsigned long)total, total ? 100.0 * done / total : 0];
+            });
+        });
+        dispatch_async(dispatch_get_main_queue(), ^{
+            ws.fixedGroups = r[@"groups"];
+            ws.keepIDs = r[@"keep"] ?: [NSSet set];
+            NSMutableArray *all = [NSMutableArray array];
+            for (NSDictionary *g in ws.fixedGroups) [all addObjectsFromArray:g[@"assets"]];
+            ws.assets = all;
+            for (PHAsset *a in all) if (![ws.keepIDs containsObject:a.localIdentifier]) [ws.selected addObject:a.localIdentifier];
+            [ws.spinner stopAnimating];
+            ws.emptyLabel.hidden = all.count > 0;
+            ws.emptyLabel.text = @"Không tìm thấy ảnh trùng 🎉";
+            [ws regroup];
+        });
+    });
+}
 
 // Moi anh gan vao 1 thu muc: album nguoi dung (Facebook, Zalo, ...) neu co,
 // neu khong thi theo loai: Anh chup man hinh / Video / Thu vien.
@@ -291,6 +335,20 @@
 }
 
 - (void)regroup {
+    if (self.fixedGroups) {
+        NSMutableSet *alive = [NSMutableSet set];
+        for (PHAsset *a in self.assets) [alive addObject:a.localIdentifier];
+        NSMutableArray *groups = [NSMutableArray array];
+        for (NSDictionary *g in self.fixedGroups) {
+            NSMutableArray *left = [NSMutableArray array];
+            for (PHAsset *a in g[@"assets"]) if ([alive containsObject:a.localIdentifier]) [left addObject:a];
+            if (left.count >= 2) [groups addObject:@{@"title": g[@"title"], @"assets": left}];
+        }
+        self.groups = groups;
+        [self.collectionView reloadData];
+        [self updateBar];
+        return;
+    }
     NSMutableDictionary<NSString *, NSMutableArray *> *buckets = [NSMutableDictionary dictionary];
     NSMutableArray<NSString *> *order = [NSMutableArray array];
     NSDateFormatter *f = [NSDateFormatter new];
@@ -328,10 +386,14 @@
 - (PHAsset *)assetAt:(NSIndexPath *)ip { return self.groups[ip.section][@"assets"][ip.item]; }
 
 - (NSInteger)stateForGroup:(NSInteger)s {
-    NSArray<PHAsset *> *list = self.groups[s][@"assets"];
-    NSUInteger n = 0;
-    for (PHAsset *a in list) if ([self.selected containsObject:a.localIdentifier]) n++;
-    return n == 0 ? 0 : (n == list.count ? 2 : 1);
+    NSUInteger n = 0, total = 0;
+    for (PHAsset *a in self.groups[s][@"assets"]) {
+        BOOL sel = [self.selected containsObject:a.localIdentifier];
+        if ([self.keepIDs containsObject:a.localIdentifier] && !sel) continue; // anh "Giu lai" khong tinh
+        total++;
+        if (sel) n++;
+    }
+    return n == 0 ? 0 : (n == total ? 2 : 1);
 }
 
 #pragma mark - bottom bar
@@ -415,8 +477,10 @@
 #pragma mark - actions
 
 - (void)toggleAll {
-    if (self.selected.count == self.assets.count) [self.selected removeAllObjects];
-    else for (PHAsset *a in self.assets) [self.selected addObject:a.localIdentifier];
+    NSUInteger selectable = 0;
+    for (PHAsset *a in self.assets) if (![self.keepIDs containsObject:a.localIdentifier]) selectable++;
+    if (self.selected.count >= selectable) [self.selected removeAllObjects];
+    else for (PHAsset *a in self.assets) if (![self.keepIDs containsObject:a.localIdentifier]) [self.selected addObject:a.localIdentifier];
     [[UISelectionFeedbackGenerator new] selectionChanged];
     [self refreshVisible];
 }
@@ -424,6 +488,7 @@
 - (void)toggleGroup:(NSInteger)s {
     BOOL selectAll = [self stateForGroup:s] != 2;
     for (PHAsset *a in self.groups[s][@"assets"]) {
+        if (selectAll && [self.keepIDs containsObject:a.localIdentifier]) continue; // khong tu tick anh Giu lai
         if (selectAll) [self.selected addObject:a.localIdentifier];
         else [self.selected removeObject:a.localIdentifier];
     }
@@ -533,7 +598,10 @@
     c.assetID = a.localIdentifier;
     [c setChecked:[self.selected containsObject:a.localIdentifier]];
 
-    if (a.mediaType == PHAssetMediaTypeVideo) {
+    if ([self.keepIDs containsObject:a.localIdentifier]) {
+        c.badge.text = @" ★ Giữ lại ";
+        c.badge.backgroundColor = UIColor.systemGreenColor;
+    } else if (a.mediaType == PHAssetMediaTypeVideo) {
         NSInteger sec = (NSInteger)round(a.duration);
         c.badge.text = [NSString stringWithFormat:@"▶︎ %ld:%02ld", (long)(sec / 60), (long)(sec % 60)];
     } else if (a.mediaSubtypes & PHAssetMediaSubtypePhotoScreenshot) {

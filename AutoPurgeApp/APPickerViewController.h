@@ -5,4 +5,7 @@
 // giu lau de xem truoc, roi xoa nhung muc da chon.
 @interface APPickerViewController : UIViewController
 - (instancetype)initWithTitle:(NSString *)title loader:(NSArray<PHAsset *> *(^)(void))loader;
+// Che do nhom co san (anh trung): loader tra ve @{groups: [@{title, assets}], keep: NSSet<assetID>}
+- (instancetype)initWithTitle:(NSString *)title
+                  groupLoader:(NSDictionary *(^)(void (^progress)(NSUInteger done, NSUInteger total)))loader;
 @end
