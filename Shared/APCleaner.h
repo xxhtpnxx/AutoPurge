@@ -28,5 +28,8 @@
 // type: 0 = tat ca, 1 = anh thuong, 2 = anh chup man hinh, 3 = video
 // Van ton trong: giu Yeu thich / An / album bao ve.
 + (NSArray<PHAsset *> *)assetsFrom:(NSDate *)from to:(NSDate *)to type:(NSInteger)type;
+// Tim anh trong 1 album (albumID rong = tat ca anh) theo khoang ngay, type nhu tren.
+// Khong ap dung bao ve (chi la tim kiem).
++ (NSArray<PHAsset *> *)findInAlbum:(NSString *)albumID from:(NSDate *)from to:(NSDate *)to type:(NSInteger)type;
 + (void)deleteAssets:(NSArray<PHAsset *> *)assets completion:(void (^)(BOOL ok, NSError *error))completion;
 @end

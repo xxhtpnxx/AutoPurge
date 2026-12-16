@@ -2,6 +2,7 @@
 #import "APPickerViewController.h"
 #import "APCleaner.h"
 #import "APDupFinder.h"
+#import "APAlbumListViewController.h"
 #import <Photos/Photos.h>
 
 #define C(r, g, b) [UIColor colorWithRed:(r) / 255.0 green:(g) / 255.0 blue:(b) / 255.0 alpha:1]
@@ -23,7 +24,7 @@ static NSString *APDays(NSInteger d) { return d > 0 ? [NSString stringWithFormat
     UIImage *icon = [UIImage imageNamed:@"AppIcon60x60"] ?: APIconImage(@"photo.on.rectangle", UIColor.systemOrangeColor);
     NSString *foot = [NSString stringWithFormat:@"%@ · iOS %@ · v%@", UIDevice.currentDevice.model, UIDevice.currentDevice.systemVersion, ver];
     self.tableView.tableHeaderView = [[APHeaderView alloc] initWithTitle:@"AutoPurge"
-                                                                subtitle:@"Tự dọn · Ảnh trùng · Khoảng ngày · Thư mục"
+                                                                subtitle:@"Tự dọn · Tìm theo ngày · Ảnh trùng · Thư mục"
                                                                   footer:foot
                                                                     icon:icon];
     [self buildSections];
@@ -47,6 +48,87 @@ static NSString *APDays(NSInteger d) { return d > 0 ? [NSString stringWithFormat
 - (void)openPicker:(NSString *)title loader:(NSArray<PHAsset *> *(^)(void))loader from:(UIViewController *)from {
     APPickerViewController *p = [[APPickerViewController alloc] initWithTitle:title loader:loader];
     [from.navigationController pushViewController:p animated:YES];
+}
+
+- (APFormViewController *)findForm {
+    NSUserDefaults *d = [APCleaner prefs];
+    APFormViewController *f = [[APFormViewController alloc] initWithTitle:@"Tìm ảnh theo ngày"];
+    __weak APFormViewController *wf = f;
+    __weak typeof(self) ws = self;
+    f.sections = @[
+        @{@"header": @"Tìm trong",
+          @"rows": @[APNavRow(@"Album", @"rectangle.stack.fill", UIColor.systemBlueColor, ^NSString *{
+                         return [d stringForKey:@"findAlbumName"] ?: @"Tất cả ảnh";
+                     }, ^(UIViewController *from) {
+                         [from.navigationController pushViewController:[APAlbumListViewController new] animated:YES];
+                     })]},
+        @{@"header": @"Ngày", @"footer": @"Tìm một ngày: để \"Từ ngày\" và \"Đến ngày\" giống nhau.",
+          @"rows": @[APDateRow(@"findFrom", @"Từ ngày"),
+                     APDateRow(@"findTo", @"Đến ngày"),
+                     APActionRow(@"Chọn nhanh: hôm nay, hôm qua, tháng này…", NO, ^(UIViewController *x) {
+                         UIAlertController *a = [UIAlertController alertControllerWithTitle:@"Chọn nhanh" message:nil preferredStyle:UIAlertControllerStyleActionSheet];
+                         NSCalendar *cal = NSCalendar.currentCalendar;
+                         NSDate *now = [NSDate date];
+                         void (^set)(NSDate *, NSDate *) = ^(NSDate *a1, NSDate *b1) {
+                             [d setObject:a1 forKey:@"findFrom"]; [d setObject:b1 forKey:@"findTo"]; [wf.tableView reloadData];
+                         };
+                         [a addAction:[UIAlertAction actionWithTitle:@"Hôm nay" style:UIAlertActionStyleDefault handler:^(UIAlertAction *z) { set(now, now); }]];
+                         [a addAction:[UIAlertAction actionWithTitle:@"Hôm qua" style:UIAlertActionStyleDefault handler:^(UIAlertAction *z) {
+                             NSDate *y = [cal dateByAddingUnit:NSCalendarUnitDay value:-1 toDate:now options:0]; set(y, y); }]];
+                         [a addAction:[UIAlertAction actionWithTitle:@"7 ngày qua" style:UIAlertActionStyleDefault handler:^(UIAlertAction *z) {
+                             set([cal dateByAddingUnit:NSCalendarUnitDay value:-6 toDate:now options:0], now); }]];
+                         [a addAction:[UIAlertAction actionWithTitle:@"Tháng này" style:UIAlertActionStyleDefault handler:^(UIAlertAction *z) {
+                             NSDateComponents *c = [cal components:NSCalendarUnitYear | NSCalendarUnitMonth fromDate:now]; c.day = 1;
+                             set([cal dateFromComponents:c], now); }]];
+                         [a addAction:[UIAlertAction actionWithTitle:@"Tháng trước" style:UIAlertActionStyleDefault handler:^(UIAlertAction *z) {
+                             NSDateComponents *c = [cal components:NSCalendarUnitYear | NSCalendarUnitMonth fromDate:now]; c.day = 1;
+                             NSDate *first = [cal dateFromComponents:c];
+                             set([cal dateByAddingUnit:NSCalendarUnitMonth value:-1 toDate:first options:0], [cal dateByAddingUnit:NSCalendarUnitDay value:-1 toDate:first options:0]); }]];
+                         [a addAction:[UIAlertAction actionWithTitle:@"Năm nay" style:UIAlertActionStyleDefault handler:^(UIAlertAction *z) {
+                             NSDateComponents *c = [cal components:NSCalendarUnitYear fromDate:now]; c.month = 1; c.day = 1;
+                             set([cal dateFromComponents:c], now); }]];
+                         [a addAction:[UIAlertAction actionWithTitle:@"Huỷ" style:UIAlertActionStyleCancel handler:nil]];
+                         a.popoverPresentationController.sourceView = x.view;
+                         [x presentViewController:a animated:YES completion:nil];
+                     })]},
+        @{@"header": @"Loại",
+          @"rows": @[APSegmentRow(@"findKind", @[@"Tất cả", @"Ảnh", @"Chụp MH", @"Video"])]},
+        @{@"footer": @"Kết quả gom theo ngày (hoặc theo thư mục). Bấm để tick, giữ lâu để xem lớn, rồi Chia sẻ hoặc Xoá.",
+          @"rows": @[APActionRow(@"🔍  Tìm ảnh", NO, ^(UIViewController *x) { [ws runFindFrom:x]; })]},
+        @{@"header": @"Trong app Ảnh", @"footer": @"Hiện nút 📅 nổi trong app Ảnh (kéo để di chuyển). Bấm vào để chọn ngày, AutoPurge sẽ mở kết quả của album bạn đang xem.",
+          @"rows": @[APSwitchRow(@"findButton", @"Nút 📅 tìm theo ngày", @"calendar.badge.clock", UIColor.systemIndigoColor)]},
+    ];
+    return f;
+}
+
+- (void)runFindFrom:(UIViewController *)from {
+    NSUserDefaults *d = [APCleaner prefs];
+    NSDate *a = [d objectForKey:@"findFrom"], *b = [d objectForKey:@"findTo"];
+    if ([a compare:b] == NSOrderedDescending) { NSDate *t = a; a = b; b = t; } // nguoc thi tu dao
+    NSString *album = [d stringForKey:@"findAlbumID"] ?: @"";
+    NSInteger kind = [d integerForKey:@"findKind"];
+    NSDateFormatter *f = [NSDateFormatter new];
+    f.dateFormat = @"dd/MM";
+    NSString *title = [NSCalendar.currentCalendar isDate:a inSameDayAsDate:b] ? [f stringFromDate:a]
+                                                                             : [NSString stringWithFormat:@"%@–%@", [f stringFromDate:a], [f stringFromDate:b]];
+    APPickerViewController *p = [[APPickerViewController alloc] initWithTitle:title loader:^NSArray<PHAsset *> *{
+        return [APCleaner findInAlbum:album from:a to:b type:kind];
+    }];
+    p.browseMode = YES;
+    [from.navigationController pushViewController:p animated:YES];
+}
+
+- (void)openFindAlbum:(NSString *)albumID name:(NSString *)name from:(NSDate *)from to:(NSDate *)to run:(BOOL)run {
+    NSUserDefaults *d = [APCleaner prefs];
+    [d setObject:albumID ?: @"" forKey:@"findAlbumID"];
+    [d setObject:name.length ? name : @"Tất cả ảnh" forKey:@"findAlbumName"];
+    if (from) [d setObject:from forKey:@"findFrom"];
+    if (to) [d setObject:to forKey:@"findTo"];
+    [self dismissViewControllerAnimated:NO completion:nil];
+    [self.navigationController popToRootViewControllerAnimated:NO];
+    APFormViewController *f = [self findForm];
+    [self.navigationController pushViewController:f animated:NO];
+    if (run) [self runFindFrom:f];
 }
 
 - (void)buildSections {
@@ -132,6 +214,11 @@ static NSString *APDays(NSInteger d) { return d > 0 ? [NSString stringWithFormat
           @"rows": @[
               APNavRow(@"Dọn ảnh hết hạn", @"sparkles", C(175, 82, 222), nil, ^(UIViewController *from) {
                   [ws openPicker:@"Ảnh hết hạn" loader:^NSArray<PHAsset *> *{ return [APCleaner candidates]; } from:from];
+              }),
+              APNavRow(@"Tìm ảnh theo ngày", @"magnifyingglass", C(0, 122, 255), ^NSString *{
+                  return [d stringForKey:@"findAlbumName"];
+              }, ^(UIViewController *from) {
+                  [from.navigationController pushViewController:[ws findForm] animated:YES];
               }),
               APNavRow(@"Tìm ảnh trùng", @"square.on.square", C(0, 199, 190), nil, dups),
               APNavRow(@"Xoá theo khoảng ngày", @"calendar", C(255, 59, 48), nil, range),

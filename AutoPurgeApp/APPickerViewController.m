@@ -181,6 +181,7 @@
 @property (nonatomic, strong) UIVisualEffectView *bar;
 @property (nonatomic, strong) UILabel *barLabel;
 @property (nonatomic, strong) UIButton *deleteButton;
+@property (nonatomic, strong) UIButton *shareButton;
 @property (nonatomic, strong) UISegmentedControl *modeControl;
 // keo de chon nhieu
 @property (nonatomic, strong) NSIndexPath *panStart;
@@ -213,7 +214,8 @@
     self.view.backgroundColor = UIColor.systemBackgroundColor;
 
     _modeControl = [[UISegmentedControl alloc] initWithItems:@[@"Thư mục", @"Ngày"]];
-    _modeControl.selectedSegmentIndex = 0;
+    _modeControl.selectedSegmentIndex = self.browseMode ? 1 : 0;
+    self.groupMode = _modeControl.selectedSegmentIndex;
     [_modeControl addTarget:self action:@selector(modeChanged) forControlEvents:UIControlEventValueChanged];
     self.navigationItem.titleView = _modeControl;
     _modeControl.enabled = NO;
@@ -267,10 +269,11 @@
         dispatch_async(dispatch_get_main_queue(), ^{
             self.assets = list;
             self.folderOf = folders;
-            for (PHAsset *a in list) [self.selected addObject:a.localIdentifier];
+            if (!self.browseMode) for (PHAsset *a in list) [self.selected addObject:a.localIdentifier];
             [self.spinner stopAnimating];
             self.emptyLabel.hidden = list.count > 0;
-            self.emptyLabel.text = @"Không có mục nào khớp.\nẢnh Yêu thích / Ẩn / album được giữ đã được bỏ qua.";
+            self.emptyLabel.text = self.browseMode ? @"Không có ảnh nào trong ngày đã chọn."
+                                                   : @"Không có mục nào khớp.\nẢnh Yêu thích / Ẩn / album được giữ đã được bỏ qua.";
             self.modeControl.enabled = list.count > 0;
             [self regroup];
         });
@@ -414,8 +417,22 @@
     cfg.image = [UIImage systemImageNamed:@"trash.fill"];
     cfg.imagePadding = 6;
     _deleteButton = [UIButton buttonWithConfiguration:cfg primaryAction:nil];
-    _deleteButton.translatesAutoresizingMaskIntoConstraints = NO;
     [_deleteButton addTarget:self action:@selector(confirmDelete) forControlEvents:UIControlEventTouchUpInside];
+
+    UIButtonConfiguration *scfg = [UIButtonConfiguration filledButtonConfiguration];
+    scfg.baseBackgroundColor = UIColor.systemBlueColor;
+    scfg.cornerStyle = UIButtonConfigurationCornerStyleLarge;
+    scfg.image = [UIImage systemImageNamed:@"square.and.arrow.up"];
+    scfg.imagePadding = 6;
+    _shareButton = [UIButton buttonWithConfiguration:scfg primaryAction:nil];
+    [_shareButton addTarget:self action:@selector(shareSelected) forControlEvents:UIControlEventTouchUpInside];
+    _shareButton.hidden = !self.browseMode;
+
+    UIStackView *buttons = [[UIStackView alloc] initWithArrangedSubviews:@[_shareButton, _deleteButton]];
+    buttons.axis = UILayoutConstraintAxisHorizontal;
+    buttons.spacing = 10;
+    buttons.distribution = UIStackViewDistributionFillEqually;
+    buttons.translatesAutoresizingMaskIntoConstraints = NO;
 
     UIButton *all = [UIButton buttonWithType:UIButtonTypeSystem];
     all.translatesAutoresizingMaskIntoConstraints = NO;
@@ -425,7 +442,7 @@
 
     [_bar.contentView addSubview:_barLabel];
     [_bar.contentView addSubview:all];
-    [_bar.contentView addSubview:_deleteButton];
+    [_bar.contentView addSubview:buttons];
 
     [NSLayoutConstraint activateConstraints:@[
         [_bar.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
@@ -435,11 +452,11 @@
         [all.topAnchor constraintEqualToAnchor:_bar.contentView.topAnchor constant:10],
         [_barLabel.trailingAnchor constraintEqualToAnchor:_bar.contentView.trailingAnchor constant:-16],
         [_barLabel.centerYAnchor constraintEqualToAnchor:all.centerYAnchor],
-        [_deleteButton.leadingAnchor constraintEqualToAnchor:_bar.contentView.leadingAnchor constant:16],
-        [_deleteButton.trailingAnchor constraintEqualToAnchor:_bar.contentView.trailingAnchor constant:-16],
-        [_deleteButton.topAnchor constraintEqualToAnchor:all.bottomAnchor constant:8],
-        [_deleteButton.heightAnchor constraintEqualToConstant:50],
-        [_deleteButton.bottomAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.bottomAnchor constant:-8],
+        [buttons.leadingAnchor constraintEqualToAnchor:_bar.contentView.leadingAnchor constant:16],
+        [buttons.trailingAnchor constraintEqualToAnchor:_bar.contentView.trailingAnchor constant:-16],
+        [buttons.topAnchor constraintEqualToAnchor:all.bottomAnchor constant:8],
+        [buttons.heightAnchor constraintEqualToConstant:50],
+        [buttons.bottomAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.bottomAnchor constant:-8],
     ]];
 }
 
@@ -451,15 +468,77 @@
     self.collectionView.verticalScrollIndicatorInsets = inset;
 }
 
+- (void)setButton:(UIButton *)b title:(NSString *)title {
+    UIButtonConfiguration *cfg = b.configuration;
+    cfg.attributedTitle = [[NSAttributedString alloc] initWithString:title
+                                                          attributes:@{NSFontAttributeName: [UIFont systemFontOfSize:17 weight:UIFontWeightBold]}];
+    b.configuration = cfg;
+}
+
 - (void)updateBar {
     NSUInteger n = self.selected.count;
-    self.barLabel.text = [NSString stringWithFormat:@"Đã chọn %lu / %lu", (unsigned long)n, (unsigned long)self.assets.count];
-    UIButtonConfiguration *cfg = self.deleteButton.configuration;
-    NSAttributedString *t = [[NSAttributedString alloc] initWithString:(n ? [NSString stringWithFormat:@"Xoá %lu mục đã chọn", (unsigned long)n] : @"Chưa chọn mục nào")
-                                                            attributes:@{NSFontAttributeName: [UIFont systemFontOfSize:17 weight:UIFontWeightBold]}];
-    cfg.attributedTitle = [[NSAttributedString alloc] initWithAttributedString:t];
-    self.deleteButton.configuration = cfg;
+    if (self.browseMode) {
+        self.barLabel.text = [NSString stringWithFormat:@"Tìm thấy %lu · chọn %lu", (unsigned long)self.assets.count, (unsigned long)n];
+        [self setButton:self.shareButton title:n ? [NSString stringWithFormat:@"Chia sẻ %lu", (unsigned long)n] : @"Chia sẻ"];
+        [self setButton:self.deleteButton title:n ? [NSString stringWithFormat:@"Xoá %lu", (unsigned long)n] : @"Xoá"];
+        self.shareButton.enabled = n > 0;
+    } else {
+        self.barLabel.text = [NSString stringWithFormat:@"Đã chọn %lu / %lu", (unsigned long)n, (unsigned long)self.assets.count];
+        [self setButton:self.deleteButton title:n ? [NSString stringWithFormat:@"Xoá %lu mục đã chọn", (unsigned long)n] : @"Chưa chọn mục nào"];
+    }
     self.deleteButton.enabled = n > 0;
+}
+
+// Xuat file goc (HEIC/JPG/MOV...) ra thu muc tam roi mo bang chia se cua iOS
+- (void)shareSelected {
+    NSMutableArray<PHAsset *> *list = [NSMutableArray array];
+    for (PHAsset *a in self.assets) if ([self.selected containsObject:a.localIdentifier]) [list addObject:a];
+    if (!list.count) return;
+    if (list.count > 100) {
+        [self showAlert:@"Nhiều quá" message:@"Chia sẻ tối đa 100 mục mỗi lần."];
+        return;
+    }
+    UIAlertController *hud = [UIAlertController alertControllerWithTitle:@"Đang chuẩn bị…" message:@"" preferredStyle:UIAlertControllerStyleAlert];
+    [self presentViewController:hud animated:YES completion:nil];
+
+    NSString *dir = [NSTemporaryDirectory() stringByAppendingPathComponent:@"share"];
+    [[NSFileManager defaultManager] removeItemAtPath:dir error:nil];
+    [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSMutableArray<NSURL *> *urls = [NSMutableArray array];
+        PHAssetResourceRequestOptions *ro = [PHAssetResourceRequestOptions new];
+        ro.networkAccessAllowed = YES;
+        NSUInteger i = 0;
+        for (PHAsset *a in list) {
+            i++;
+            dispatch_async(dispatch_get_main_queue(), ^{ hud.message = [NSString stringWithFormat:@"%lu / %lu", (unsigned long)i, (unsigned long)list.count]; });
+            PHAssetResource *res = nil;
+            for (PHAssetResource *r in [PHAssetResource assetResourcesForAsset:a]) {
+                if (r.type == PHAssetResourceTypePhoto || r.type == PHAssetResourceTypeVideo ||
+                    r.type == PHAssetResourceTypeFullSizePhoto || r.type == PHAssetResourceTypeFullSizeVideo) { res = r; if (r.type == PHAssetResourceTypeFullSizePhoto || r.type == PHAssetResourceTypeFullSizeVideo) break; }
+            }
+            if (!res) continue;
+            NSString *name = [NSString stringWithFormat:@"%03lu_%@", (unsigned long)i, res.originalFilename ?: @"file"];
+            NSURL *url = [NSURL fileURLWithPath:[dir stringByAppendingPathComponent:name]];
+            dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+            __block BOOL ok = NO;
+            [[PHAssetResourceManager defaultManager] writeDataForAssetResource:res toFile:url options:ro completionHandler:^(NSError *err) {
+                ok = (err == nil);
+                dispatch_semaphore_signal(sem);
+            }];
+            dispatch_semaphore_wait(sem, DISPATCH_TIME_FOREVER);
+            if (ok) [urls addObject:url];
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [hud dismissViewControllerAnimated:YES completion:^{
+                if (!urls.count) { [self showAlert:@"Lỗi" message:@"Không lấy được file (ảnh trên iCloud chưa tải?)."]; return; }
+                UIActivityViewController *av = [[UIActivityViewController alloc] initWithActivityItems:urls applicationActivities:nil];
+                av.popoverPresentationController.sourceView = self.shareButton;
+                [self presentViewController:av animated:YES completion:nil];
+            }];
+        });
+    });
 }
 
 - (void)refreshVisible {

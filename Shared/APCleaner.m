@@ -37,6 +37,12 @@ static PHPhotoLibrary *gLibrary;
             @"totalDeleted": @0,
             @"dupLevel": @1,
             @"dupScope": @0,
+            @"findAlbumID": @"",
+            @"findAlbumName": @"Tất cả ảnh",
+            @"findFrom": [NSDate date],
+            @"findTo": [NSDate date],
+            @"findKind": @0,
+            @"findButton": @YES,
         }];
     });
     return d;
@@ -141,6 +147,40 @@ static PHPhotoLibrary *gLibrary;
             case 3: ok = video; break;
         }
         if (ok) [out addObject:a];
+    }];
+    return out;
+}
+
++ (NSArray<PHAsset *> *)findInAlbum:(NSString *)albumID from:(NSDate *)from to:(NSDate *)to type:(NSInteger)type {
+    if (!from || !to) return @[];
+    NSCalendar *cal = NSCalendar.currentCalendar;
+    NSDate *start = [cal startOfDayForDate:from];
+    NSDate *end = [cal dateByAddingUnit:NSCalendarUnitDay value:1 toDate:[cal startOfDayForDate:to] options:0];
+    if ([start compare:end] != NSOrderedAscending) return @[];
+
+    NSMutableArray *preds = [NSMutableArray arrayWithObject:
+        [NSPredicate predicateWithFormat:@"creationDate >= %@ AND creationDate < %@", start, end]];
+    if (type == 3) [preds addObject:[NSPredicate predicateWithFormat:@"mediaType == %d", (int)PHAssetMediaTypeVideo]];
+    else if (type == 1 || type == 2) [preds addObject:[NSPredicate predicateWithFormat:@"mediaType == %d", (int)PHAssetMediaTypeImage]];
+
+    PHFetchOptions *opt = [self fetchOptions];
+    opt.predicate = [NSCompoundPredicate andPredicateWithSubpredicates:preds];
+    opt.sortDescriptors = @[[NSSortDescriptor sortDescriptorWithKey:@"creationDate" ascending:NO]];
+
+    PHFetchResult<PHAsset *> *res = nil;
+    if (albumID.length) {
+        PHAssetCollection *col = [PHAssetCollection fetchAssetCollectionsWithLocalIdentifiers:@[albumID] options:[self fetchOptions]].firstObject;
+        if (!col) return @[];
+        res = [PHAsset fetchAssetsInAssetCollection:col options:opt];
+    } else {
+        res = [PHAsset fetchAssetsWithOptions:opt];
+    }
+    NSMutableArray *out = [NSMutableArray array];
+    [res enumerateObjectsUsingBlock:^(PHAsset *a, NSUInteger i, BOOL *stop) {
+        BOOL shot = (a.mediaSubtypes & PHAssetMediaSubtypePhotoScreenshot) != 0;
+        if (type == 1 && shot) return;
+        if (type == 2 && !shot) return;
+        [out addObject:a];
     }];
     return out;
 }
