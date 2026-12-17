@@ -1,6 +1,7 @@
 #import "APPickerViewController.h"
 #import "APCleaner.h"
 #import <AVFoundation/AVFoundation.h>
+#import <Metal/Metal.h>
 
 #pragma mark - Cell
 
@@ -603,6 +604,9 @@ static NSString *APExt(NSString *uti) {
             [self closeHUD:hud then:^{
                 if (!items.count) { [self showAlert:@"Lỗi" message:@"Không lấy được ảnh (ảnh trên iCloud chưa tải?)."]; return; }
                 UIActivityViewController *av = [[UIActivityViewController alloc] initWithActivityItems:items applicationActivities:nil];
+                // Neu khong co GPU (Metal), icon AirDrop lam crash Core Image -> an AirDrop cho an toan
+                id<MTLDevice> gpu = MTLCreateSystemDefaultDevice();
+                if (!gpu) av.excludedActivityTypes = @[UIActivityTypeAirDrop];
                 av.popoverPresentationController.sourceView = self.shareButton;
                 av.popoverPresentationController.sourceRect = self.shareButton.bounds;
                 [self presentViewController:av animated:YES completion:nil];

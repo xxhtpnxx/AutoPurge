@@ -5,7 +5,7 @@ include $(THEOS)/makefiles/common.mk
 
 APPLICATION_NAME = AutoPurge
 AutoPurge_FILES = main.m APAppDelegate.m APUI.m APFormViewController.m APHomeViewController.m APPickerViewController.m APDupFinder.m APAlbumListViewController.m ../Shared/APCleaner.m
-AutoPurge_FRAMEWORKS = UIKit Photos AVFoundation CoreLocation
+AutoPurge_FRAMEWORKS = UIKit Photos AVFoundation CoreLocation Metal
 AutoPurge_CFLAGS = -fobjc-arc -I../Shared
 AutoPurge_CODESIGN_FLAGS = -Sentitlements.plist
 
