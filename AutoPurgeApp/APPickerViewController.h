@@ -6,6 +6,8 @@
 @interface APPickerViewController : UIViewController
 // Che do xem/tim: khong tick san, gom theo ngay, co nut Chia se.
 @property (nonatomic, assign) BOOL browseMode;
+// Album dang tim (de ban nhan ban duoc them vao dung album)
+@property (nonatomic, copy) NSString *albumID;
 - (instancetype)initWithTitle:(NSString *)title loader:(NSArray<PHAsset *> *(^)(void))loader;
 // Che do nhom co san (anh trung): loader tra ve @{groups: [@{title, assets}], keep: NSSet<assetID>}
 - (instancetype)initWithTitle:(NSString *)title

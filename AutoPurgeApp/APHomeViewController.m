@@ -115,6 +115,7 @@ static NSString *APDays(NSInteger d) { return d > 0 ? [NSString stringWithFormat
         return [APCleaner findInAlbum:album from:a to:b type:kind];
     }];
     p.browseMode = YES;
+    p.albumID = album;
     [from.navigationController pushViewController:p animated:YES];
 }
 

@@ -1,5 +1,6 @@
 #import "APPickerViewController.h"
 #import "APCleaner.h"
+#import <AVFoundation/AVFoundation.h>
 
 #pragma mark - Cell
 
@@ -182,6 +183,7 @@
 @property (nonatomic, strong) UILabel *barLabel;
 @property (nonatomic, strong) UIButton *deleteButton;
 @property (nonatomic, strong) UIButton *shareButton;
+@property (nonatomic, strong) UIButton *dupButton;
 @property (nonatomic, strong) UISegmentedControl *modeControl;
 // keo de chon nhieu
 @property (nonatomic, strong) NSIndexPath *panStart;
@@ -428,9 +430,18 @@
     [_shareButton addTarget:self action:@selector(shareSelected) forControlEvents:UIControlEventTouchUpInside];
     _shareButton.hidden = !self.browseMode;
 
-    UIStackView *buttons = [[UIStackView alloc] initWithArrangedSubviews:@[_shareButton, _deleteButton]];
+    UIButtonConfiguration *dcfg = [UIButtonConfiguration filledButtonConfiguration];
+    dcfg.baseBackgroundColor = UIColor.systemIndigoColor;
+    dcfg.cornerStyle = UIButtonConfigurationCornerStyleLarge;
+    dcfg.image = [UIImage systemImageNamed:@"plus.square.on.square"];
+    dcfg.imagePadding = 5;
+    _dupButton = [UIButton buttonWithConfiguration:dcfg primaryAction:nil];
+    [_dupButton addTarget:self action:@selector(duplicateSelected) forControlEvents:UIControlEventTouchUpInside];
+    _dupButton.hidden = !self.browseMode;
+
+    UIStackView *buttons = [[UIStackView alloc] initWithArrangedSubviews:@[_shareButton, _dupButton, _deleteButton]];
     buttons.axis = UILayoutConstraintAxisHorizontal;
-    buttons.spacing = 10;
+    buttons.spacing = 8;
     buttons.distribution = UIStackViewDistributionFillEqually;
     buttons.translatesAutoresizingMaskIntoConstraints = NO;
 
@@ -455,7 +466,7 @@
         [buttons.leadingAnchor constraintEqualToAnchor:_bar.contentView.leadingAnchor constant:16],
         [buttons.trailingAnchor constraintEqualToAnchor:_bar.contentView.trailingAnchor constant:-16],
         [buttons.topAnchor constraintEqualToAnchor:all.bottomAnchor constant:8],
-        [buttons.heightAnchor constraintEqualToConstant:50],
+        [buttons.heightAnchor constraintEqualToConstant:self.browseMode ? 58 : 50],
         [buttons.bottomAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.bottomAnchor constant:-8],
     ]];
 }
@@ -471,7 +482,9 @@
 - (void)setButton:(UIButton *)b title:(NSString *)title {
     UIButtonConfiguration *cfg = b.configuration;
     cfg.attributedTitle = [[NSAttributedString alloc] initWithString:title
-                                                          attributes:@{NSFontAttributeName: [UIFont systemFontOfSize:17 weight:UIFontWeightBold]}];
+                                                          attributes:@{NSFontAttributeName: [UIFont systemFontOfSize:self.browseMode ? 15 : 17 weight:UIFontWeightBold]}];
+    cfg.imagePlacement = self.browseMode ? NSDirectionalRectEdgeTop : NSDirectionalRectEdgeLeading;
+    cfg.imagePadding = self.browseMode ? 2 : 6;
     b.configuration = cfg;
 }
 
@@ -479,9 +492,11 @@
     NSUInteger n = self.selected.count;
     if (self.browseMode) {
         self.barLabel.text = [NSString stringWithFormat:@"Tìm thấy %lu · chọn %lu", (unsigned long)self.assets.count, (unsigned long)n];
-        [self setButton:self.shareButton title:n ? [NSString stringWithFormat:@"Chia sẻ %lu", (unsigned long)n] : @"Chia sẻ"];
+        [self setButton:self.shareButton title:@"Chia sẻ"];
+        [self setButton:self.dupButton title:@"Nhân bản"];
         [self setButton:self.deleteButton title:n ? [NSString stringWithFormat:@"Xoá %lu", (unsigned long)n] : @"Xoá"];
         self.shareButton.enabled = n > 0;
+        self.dupButton.enabled = n > 0;
     } else {
         self.barLabel.text = [NSString stringWithFormat:@"Đã chọn %lu / %lu", (unsigned long)n, (unsigned long)self.assets.count];
         [self setButton:self.deleteButton title:n ? [NSString stringWithFormat:@"Xoá %lu mục đã chọn", (unsigned long)n] : @"Chưa chọn mục nào"];
@@ -489,54 +504,187 @@
     self.deleteButton.enabled = n > 0;
 }
 
-// Xuat file goc (HEIC/JPG/MOV...) ra thu muc tam roi mo bang chia se cua iOS
-- (void)shareSelected {
+- (NSArray<PHAsset *> *)selectedAssets {
     NSMutableArray<PHAsset *> *list = [NSMutableArray array];
     for (PHAsset *a in self.assets) if ([self.selected containsObject:a.localIdentifier]) [list addObject:a];
-    if (!list.count) return;
-    if (list.count > 100) {
-        [self showAlert:@"Nhiều quá" message:@"Chia sẻ tối đa 100 mục mỗi lần."];
-        return;
-    }
-    UIAlertController *hud = [UIAlertController alertControllerWithTitle:@"Đang chuẩn bị…" message:@"" preferredStyle:UIAlertControllerStyleAlert];
+    return list;
+}
+
+- (UIAlertController *)showHUD:(NSString *)title {
+    UIAlertController *hud = [UIAlertController alertControllerWithTitle:title message:@" " preferredStyle:UIAlertControllerStyleAlert];
     [self presentViewController:hud animated:YES completion:nil];
+    return hud;
+}
 
-    NSString *dir = [NSTemporaryDirectory() stringByAppendingPathComponent:@"share"];
-    [[NSFileManager defaultManager] removeItemAtPath:dir error:nil];
-    [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+// Dong HUD an toan (ke ca khi HUD chua hien xong) roi chay tiep
+- (void)closeHUD:(UIAlertController *)hud then:(void (^)(void))then {
+    if (hud.presentingViewController) [hud dismissViewControllerAnimated:YES completion:then];
+    else dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (hud.presentingViewController) [hud dismissViewControllerAnimated:YES completion:then];
+        else if (then) then();
+    });
+}
 
+// Lay du lieu anh (ban da chinh sua neu co) - goi o background
+static NSData *APImageData(PHAsset *a, NSString **uti) {
+    PHImageRequestOptions *o = [PHImageRequestOptions new];
+    o.synchronous = YES;
+    o.networkAccessAllowed = YES;
+    o.version = PHImageRequestOptionsVersionCurrent;
+    o.deliveryMode = PHImageRequestOptionsDeliveryModeHighQualityFormat;
+    __block NSData *data = nil;
+    __block NSString *type = nil;
+    [[PHImageManager defaultManager] requestImageDataAndOrientationForAsset:a options:o
+        resultHandler:^(NSData *d, NSString *u, CGImagePropertyOrientation ori, NSDictionary *info) { data = d; type = u; }];
+    if (uti) *uti = type;
+    return data;
+}
+
+// Lay file video (URL tren may) - goi o background
+static NSURL *APVideoURL(PHAsset *a) {
+    PHVideoRequestOptions *o = [PHVideoRequestOptions new];
+    o.networkAccessAllowed = YES;
+    o.version = PHVideoRequestOptionsVersionCurrent;
+    o.deliveryMode = PHVideoRequestOptionsDeliveryModeHighQualityFormat;
+    __block NSURL *url = nil;
+    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+    [[PHImageManager defaultManager] requestAVAssetForVideo:a options:o resultHandler:^(AVAsset *av, AVAudioMix *mix, NSDictionary *info) {
+        if ([av isKindOfClass:AVURLAsset.class]) url = ((AVURLAsset *)av).URL;
+        dispatch_semaphore_signal(sem);
+    }];
+    dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(120 * NSEC_PER_SEC)));
+    return url;
+}
+
+static NSString *APExt(NSString *uti) {
+    if ([uti containsString:@"heic"] || [uti containsString:@"heif"]) return @"heic";
+    if ([uti containsString:@"png"]) return @"png";
+    if ([uti containsString:@"gif"]) return @"gif";
+    return @"jpg";
+}
+
+- (void)shareSelected {
+    NSArray<PHAsset *> *list = [self selectedAssets];
+    if (!list.count) return;
+    if (list.count > 100) { [self showAlert:@"Nhiều quá" message:@"Chia sẻ tối đa 100 mục mỗi lần."]; return; }
+    UIAlertController *hud = [self showHUD:@"Đang chuẩn bị…"];
+
+    NSString *dir = [NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject stringByAppendingPathComponent:@"AutoPurgeShare"];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        NSMutableArray<NSURL *> *urls = [NSMutableArray array];
-        PHAssetResourceRequestOptions *ro = [PHAssetResourceRequestOptions new];
-        ro.networkAccessAllowed = YES;
-        NSUInteger i = 0;
-        for (PHAsset *a in list) {
-            i++;
-            dispatch_async(dispatch_get_main_queue(), ^{ hud.message = [NSString stringWithFormat:@"%lu / %lu", (unsigned long)i, (unsigned long)list.count]; });
-            PHAssetResource *res = nil;
-            for (PHAssetResource *r in [PHAssetResource assetResourcesForAsset:a]) {
-                if (r.type == PHAssetResourceTypePhoto || r.type == PHAssetResourceTypeVideo ||
-                    r.type == PHAssetResourceTypeFullSizePhoto || r.type == PHAssetResourceTypeFullSizeVideo) { res = r; if (r.type == PHAssetResourceTypeFullSizePhoto || r.type == PHAssetResourceTypeFullSizeVideo) break; }
+        NSMutableArray *items = [NSMutableArray array];
+        @try {
+            NSFileManager *fm = NSFileManager.defaultManager;
+            [fm removeItemAtPath:dir error:nil];
+            BOOL dirOK = [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+            NSUInteger i = 0;
+            for (PHAsset *a in list) {
+                i++;
+                NSString *msg = [NSString stringWithFormat:@"%lu / %lu", (unsigned long)i, (unsigned long)list.count];
+                dispatch_async(dispatch_get_main_queue(), ^{ hud.message = msg; });
+                @autoreleasepool {
+                    if (a.mediaType == PHAssetMediaTypeVideo) {
+                        NSURL *u = APVideoURL(a);
+                        if (u) [items addObject:u];
+                    } else {
+                        NSString *uti = nil;
+                        NSData *data = APImageData(a, &uti);
+                        if (!data) continue;
+                        NSURL *u = [NSURL fileURLWithPath:[dir stringByAppendingPathComponent:
+                                    [NSString stringWithFormat:@"IMG_%03lu.%@", (unsigned long)i, APExt(uti)]]];
+                        if (dirOK && [data writeToURL:u atomically:YES]) [items addObject:u];
+                        else { UIImage *img = [UIImage imageWithData:data]; if (img) [items addObject:img]; }
+                    }
+                }
             }
-            if (!res) continue;
-            NSString *name = [NSString stringWithFormat:@"%03lu_%@", (unsigned long)i, res.originalFilename ?: @"file"];
-            NSURL *url = [NSURL fileURLWithPath:[dir stringByAppendingPathComponent:name]];
-            dispatch_semaphore_t sem = dispatch_semaphore_create(0);
-            __block BOOL ok = NO;
-            [[PHAssetResourceManager defaultManager] writeDataForAssetResource:res toFile:url options:ro completionHandler:^(NSError *err) {
-                ok = (err == nil);
-                dispatch_semaphore_signal(sem);
-            }];
-            dispatch_semaphore_wait(sem, DISPATCH_TIME_FOREVER);
-            if (ok) [urls addObject:url];
+        } @catch (NSException *e) {
+            NSLog(@"[AutoPurge] share error %@", e);
         }
         dispatch_async(dispatch_get_main_queue(), ^{
-            [hud dismissViewControllerAnimated:YES completion:^{
-                if (!urls.count) { [self showAlert:@"Lỗi" message:@"Không lấy được file (ảnh trên iCloud chưa tải?)."]; return; }
-                UIActivityViewController *av = [[UIActivityViewController alloc] initWithActivityItems:urls applicationActivities:nil];
+            [self closeHUD:hud then:^{
+                if (!items.count) { [self showAlert:@"Lỗi" message:@"Không lấy được ảnh (ảnh trên iCloud chưa tải?)."]; return; }
+                UIActivityViewController *av = [[UIActivityViewController alloc] initWithActivityItems:items applicationActivities:nil];
                 av.popoverPresentationController.sourceView = self.shareButton;
+                av.popoverPresentationController.sourceRect = self.shareButton.bounds;
                 [self presentViewController:av animated:YES completion:nil];
             }];
+        });
+    });
+}
+
+// Nhan ban: tao ban sao moi, giu nguyen ngay chup + vi tri, them vao album dang tim (neu la album cua ban)
+- (void)duplicateSelected {
+    NSArray<PHAsset *> *list = [self selectedAssets];
+    if (!list.count) return;
+    if (list.count > 200) { [self showAlert:@"Nhiều quá" message:@"Nhân bản tối đa 200 mục mỗi lần."]; return; }
+    UIAlertController *hud = [self showHUD:@"Đang nhân bản…"];
+    NSString *albumID = self.albumID;
+
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        PHAssetCollection *album = nil;
+        if (albumID.length) {
+            PHAssetCollection *c = [PHAssetCollection fetchAssetCollectionsWithLocalIdentifiers:@[albumID] options:[APCleaner fetchOptions]].firstObject;
+            if (c.assetCollectionType == PHAssetCollectionTypeAlbum && [c canPerformEditOperation:PHCollectionEditOperationAddContent]) album = c;
+        }
+        NSUInteger ok = 0, i = 0;
+        NSString *lastErr = nil;
+        for (PHAsset *a in list) {
+            i++;
+            NSString *msg = [NSString stringWithFormat:@"%lu / %lu", (unsigned long)i, (unsigned long)list.count];
+            dispatch_async(dispatch_get_main_queue(), ^{ hud.message = msg; });
+            @autoreleasepool {
+                @try {
+                    NSData *data = nil;
+                    NSURL *video = nil;
+                    if (a.mediaType == PHAssetMediaTypeVideo) video = APVideoURL(a);
+                    else data = APImageData(a, NULL);
+                    if (!data && !video) { lastErr = @"Không đọc được ảnh gốc."; continue; }
+                    NSError *err = nil;
+                    BOOL done = [[APCleaner library] performChangesAndWait:^{
+                        PHAssetCreationRequest *req = [PHAssetCreationRequest creationRequestForAsset];
+                        if (video) {
+                            PHAssetResourceCreationOptions *ro = [PHAssetResourceCreationOptions new];
+                            ro.shouldMoveFile = NO;
+                            [req addResourceWithType:PHAssetResourceTypeVideo fileURL:video options:ro];
+                        } else {
+                            [req addResourceWithType:PHAssetResourceTypePhoto data:data options:nil];
+                        }
+                        req.creationDate = a.creationDate;
+                        req.location = a.location;
+                        if (album && req.placeholderForCreatedAsset) {
+                            [[PHAssetCollectionChangeRequest changeRequestForAssetCollection:album] addAssets:@[req.placeholderForCreatedAsset]];
+                        }
+                    } error:&err];
+                    if (done) ok++; else lastErr = err.localizedDescription;
+                } @catch (NSException *e) {
+                    lastErr = e.reason;
+                }
+            }
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self closeHUD:hud then:^{
+                [[UINotificationFeedbackGenerator new] notificationOccurred:ok ? UINotificationFeedbackTypeSuccess : UINotificationFeedbackTypeError];
+                NSString *m = [NSString stringWithFormat:@"Đã nhân bản %lu / %lu mục.%@", (unsigned long)ok, (unsigned long)list.count,
+                               lastErr ? [NSString stringWithFormat:@"\nLỗi: %@", lastErr] : @""];
+                [self showAlert:ok ? @"Xong" : @"Không nhân bản được" message:m];
+                if (ok) [self reloadFromLoader];
+            }];
+        });
+    });
+}
+
+// Quet lai (sau khi nhan ban) de ban sao hien trong ket qua
+- (void)reloadFromLoader {
+    if (!self.loader) return;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSArray<PHAsset *> *list = self.loader();
+        NSDictionary *folders = [self buildFolderMap:list];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self.assets = list;
+            self.folderOf = folders;
+            NSMutableSet *alive = [NSMutableSet set];
+            for (PHAsset *a in list) [alive addObject:a.localIdentifier];
+            [self.selected intersectSet:alive];
+            [self regroup];
         });
     });
 }
