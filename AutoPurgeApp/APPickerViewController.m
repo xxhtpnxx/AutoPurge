@@ -296,6 +296,30 @@ static UIImage *APRasterize(UIImage *img, CGSize px) {
     }];
 }
 
+// Giai ma anh bang CPU (tat phan cung - app bi chan dung phan cung giai ma/GPU)
+static NSString *const APNoHW = @"kCGImageSourceUseHardwareAcceleration";
+static UIImage *APDecodeSoftware(NSData *data, CGFloat maxPx, BOOL embeddedFirst) {
+    if (!data.length) return nil;
+    CGImageSourceRef src = CGImageSourceCreateWithData((__bridge CFDataRef)data, (__bridge CFDictionaryRef)@{APNoHW: @NO});
+    if (!src) return nil;
+    UIImage *img = nil;
+    NSArray *modes = embeddedFirst ? @[(id)kCGImageSourceCreateThumbnailFromImageIfAbsent, (id)kCGImageSourceCreateThumbnailFromImageAlways]
+                                   : @[(id)kCGImageSourceCreateThumbnailFromImageAlways, (id)kCGImageSourceCreateThumbnailFromImageIfAbsent];
+    for (NSString *mode in modes) {
+        NSDictionary *opts = @{mode: @YES, APNoHW: @NO,
+                               (id)kCGImageSourceCreateThumbnailWithTransform: @YES,
+                               (id)kCGImageSourceShouldCacheImmediately: @YES,
+                               (id)kCGImageSourceThumbnailMaxPixelSize: @(maxPx)};
+        CGImageRef cg = CGImageSourceCreateThumbnailAtIndex(src, 0, (__bridge CFDictionaryRef)opts);
+        if (!cg) continue;
+        UIImage *u = APRasterize([UIImage imageWithCGImage:cg], CGSizeMake(maxPx, maxPx));
+        CGImageRelease(cg);
+        if (u && !APLooksBlack(u)) { img = u; break; }
+    }
+    CFRelease(src);
+    return img;
+}
+
 // Doc file GOC (chua chinh sua) qua PHAssetResourceManager roi tu thu nho bang ImageIO
 static NSOperationQueue *APDecodeQueue(void) {
     static NSOperationQueue *q;
@@ -327,6 +351,11 @@ static UIImage *APThumbFromOriginalEx(PHAsset *a, CGFloat maxPx, BOOL preferFull
         completionHandler:^(NSError *e) { dispatch_semaphore_signal(sem); }];
     long w = dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(20 * NSEC_PER_SEC)));
     if (!buf.length) { gAPOrigReason = w ? @"hết giờ" : @"tệp rỗng"; return nil; }
+    // 1) giai ma bang CPU -> chac chan hien duoc
+    UIImage *sw = APDecodeSoftware(buf, maxPx, !preferFull);
+    if (sw) return sw;
+    gAPOrigReason = @"CPU giải mã lỗi";
+    // 2) du phong: giai ma phan cung, dung thang (co the den)
     CGImageSourceRef src = CGImageSourceCreateWithData((__bridge CFDataRef)buf, NULL);
     if (!src) { gAPOrigReason = @"nguồn lỗi"; return nil; }
     UIImage *img = nil;
@@ -880,7 +909,7 @@ static NSString *APExt(NSString *uti) {
                         if (!d) continue;
                         // doi sang JPEG cho moi app deu dan duoc (HEIC/RAW nhieu app khong nhan)
                         if (![uti containsString:@"jpeg"] && ![uti containsString:@"png"]) {
-                            UIImage *img = [UIImage imageWithData:d];
+                            UIImage *img = APDecodeSoftware(d, 4096, NO) ?: [UIImage imageWithData:d];
                             NSData *j = img ? UIImageJPEGRepresentation(img, 0.92) : nil;
                             if (j) { d = j; uti = @"public.jpeg"; }
                         }
