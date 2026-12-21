@@ -237,14 +237,37 @@ static BOOL APLooksBlack(UIImage *img) {
     if (!img) return YES;
     if (!img.CGImage) return YES; // anh "ao" (CIImage) can GPU de ve -> khong GPU thi ra den
     uint8_t px[8 * 8];
+    memset(px, 0xAB, sizeof(px)); // dau hieu: neu ve that bai, gia tri giu nguyen
     CGColorSpaceRef cs = CGColorSpaceCreateDeviceGray();
     CGContextRef ctx = CGBitmapContextCreate(px, 8, 8, 8, 8, cs, kCGImageAlphaNone);
     CGColorSpaceRelease(cs);
-    if (!ctx) return NO;
+    if (!ctx) return YES;
     CGContextDrawImage(ctx, CGRectMake(0, 0, 8, 8), img.CGImage);
     CGContextRelease(ctx);
-    for (int i = 0; i < 64; i++) if (px[i] > 12) return NO;
-    return YES;
+    BOOL untouched = YES, dark = YES;
+    for (int i = 0; i < 64; i++) {
+        if (px[i] != 0xAB) untouched = NO;
+        if (px[i] > 12) dark = NO;
+    }
+    // khong doc duoc diem anh (anh nam trong bo nho phan cung bi chan) hoac toan den
+    return untouched || dark;
+}
+
+// Ve lai anh vao bo nho thuong cua app (CPU). Neu anh goc nam trong bo nho phan cung bi chan
+// thi ban ve lai se den -> phat hien chinh xac.
+static UIImage *APRasterize(UIImage *img, CGSize px) {
+    if (!img.CGImage || px.width < 1) return nil;
+    UIGraphicsImageRendererFormat *f = [UIGraphicsImageRendererFormat preferredFormat];
+    f.scale = 1; f.opaque = YES;
+    CGFloat k = MAX(px.width / img.size.width, px.height / img.size.height);
+    CGSize sz = CGSizeMake(MIN(px.width, img.size.width * k), MIN(px.height, img.size.height * k));
+    UIGraphicsImageRenderer *r = [[UIGraphicsImageRenderer alloc] initWithSize:sz format:f];
+    return [r imageWithActions:^(UIGraphicsImageRendererContext *c) {
+        [UIColor.blackColor setFill];
+        UIRectFill(CGRectMake(0, 0, sz.width, sz.height));
+        CGSize d = CGSizeMake(img.size.width * k, img.size.height * k);
+        [img drawInRect:CGRectMake((sz.width - d.width) / 2, (sz.height - d.height) / 2, d.width, d.height)];
+    }];
 }
 
 // Doc file GOC (chua chinh sua) qua PHAssetResourceManager roi tu thu nho bang ImageIO
@@ -1126,6 +1149,7 @@ static NSString *APExt(NSString *uti) {
                                             resultHandler:^(UIImage *img, NSDictionary *info) {
         BOOL degraded = [info[PHImageResultIsDegradedKey] boolValue];
         BOOL cancelled = [info[PHImageCancelledKey] boolValue];
+        if (img) img = APRasterize(img, target);
         if (img && !APLooksBlack(img)) {
             if (!degraded) [ws.thumbCache setObject:img forKey:aid];
             if ([wc.assetID isEqualToString:aid]) wc.imageView.image = img;
@@ -1173,7 +1197,8 @@ static NSString *APExt(NSString *uti) {
         o.deliveryMode = PHImageRequestOptionsDeliveryModeOpportunistic;
         o.networkAccessAllowed = YES;
         [[PHImageManager defaultManager] requestImageForAsset:a targetSize:CGSizeMake(1200, 1200) contentMode:PHImageContentModeAspectFit options:o resultHandler:^(UIImage *img, NSDictionary *info) {
-            if (img && !APLooksBlack(img)) { iv.image = img; return; }
+            if (img) img = APRasterize(img, target);
+        if (img && !APLooksBlack(img)) { iv.image = img; return; }
             if ([info[PHImageResultIsDegradedKey] boolValue]) return;
             dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
                 UIImage *fb = APThumbFromOriginal(a, 1200);
