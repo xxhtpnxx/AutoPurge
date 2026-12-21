@@ -99,6 +99,7 @@
 }
 
 - (void)setStatus:(NSString *)t {
+    if (t && self.imageView.image) t = nil; // da co anh -> khong hien chu chan doan
     self.statusLabel.text = t;
     self.statusLabel.hidden = (t == nil);
 }
@@ -339,10 +340,10 @@ static UIImage *APThumbFromOriginalEx(PHAsset *a, CGFloat maxPx, BOOL preferFull
                                (id)kCGImageSourceThumbnailMaxPixelSize: @(maxPx)};
         CGImageRef cg = CGImageSourceCreateThumbnailAtIndex(src, 0, (__bridge CFDictionaryRef)opts);
         if (!cg) { gAPOrigReason = @"giải mã lỗi"; continue; }
-        UIImage *u = APRasterize([UIImage imageWithCGImage:cg], CGSizeMake(maxPx, maxPx)) ?: [UIImage imageWithCGImage:cg];
+        // Anh giai ma bang phan cung: app khong ve lai duoc nhung man hinh hien binh thuong -> dung thang, khong kiem tra
+        img = [UIImage imageWithCGImage:cg];
         CGImageRelease(cg);
-        if (!APLooksBlack(u)) { img = u; break; }
-        gAPOrigReason = gAPLastBlackReason == 1 ? @"ko vẽ được" : @"ra đen";
+        break;
     }
     CFRelease(src);
     return img;
