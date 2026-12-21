@@ -234,7 +234,8 @@
 
 // Anh thu nho gan nhu den hoan toan? (do bo giai ma hong, hoac anh that su den)
 static BOOL APLooksBlack(UIImage *img) {
-    if (!img.CGImage) return NO;
+    if (!img) return YES;
+    if (!img.CGImage) return YES; // anh "ao" (CIImage) can GPU de ve -> khong GPU thi ra den
     uint8_t px[8 * 8];
     CGColorSpaceRef cs = CGColorSpaceCreateDeviceGray();
     CGContextRef ctx = CGBitmapContextCreate(px, 8, 8, 8, 8, cs, kCGImageAlphaNone);
@@ -1112,7 +1113,7 @@ static NSString *APExt(NSString *uti) {
                                             resultHandler:^(UIImage *img, NSDictionary *info) {
         BOOL degraded = [info[PHImageResultIsDegradedKey] boolValue];
         BOOL cancelled = [info[PHImageCancelledKey] boolValue];
-        if (img && !(!degraded && APLooksBlack(img))) {
+        if (img && !APLooksBlack(img)) {
             if (!degraded) [ws.thumbCache setObject:img forKey:aid];
             if ([wc.assetID isEqualToString:aid]) wc.imageView.image = img;
             return;
