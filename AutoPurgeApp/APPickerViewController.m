@@ -1197,7 +1197,7 @@ static NSString *APExt(NSString *uti) {
         o.deliveryMode = PHImageRequestOptionsDeliveryModeOpportunistic;
         o.networkAccessAllowed = YES;
         [[PHImageManager defaultManager] requestImageForAsset:a targetSize:CGSizeMake(1200, 1200) contentMode:PHImageContentModeAspectFit options:o resultHandler:^(UIImage *img, NSDictionary *info) {
-            if (img) img = APRasterize(img, target);
+            if (img) img = APRasterize(img, CGSizeMake(1200, 1200));
         if (img && !APLooksBlack(img)) { iv.image = img; return; }
             if ([info[PHImageResultIsDegradedKey] boolValue]) return;
             dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
