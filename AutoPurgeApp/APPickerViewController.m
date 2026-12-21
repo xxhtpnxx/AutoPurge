@@ -222,6 +222,7 @@
 @property (nonatomic, strong) UIButton *deleteButton;
 @property (nonatomic, strong) UIButton *shareButton;
 @property (nonatomic, strong) UIButton *dupButton;
+@property (nonatomic, strong) UIButton *pasteCopyButton;
 @property (nonatomic, strong) UISegmentedControl *modeControl;
 @property (nonatomic, strong) PHCachingImageManager *imageManager;
 @property (nonatomic, strong) NSCache<NSString *, UIImage *> *thumbCache;
@@ -230,6 +231,20 @@
 @property (nonatomic, assign) BOOL panMode;
 @property (nonatomic, strong) NSSet<NSString *> *panSnapshot;
 @end
+
+// Anh thu nho gan nhu den hoan toan? (do bo giai ma hong, hoac anh that su den)
+static BOOL APLooksBlack(UIImage *img) {
+    if (!img.CGImage) return NO;
+    uint8_t px[8 * 8];
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceGray();
+    CGContextRef ctx = CGBitmapContextCreate(px, 8, 8, 8, 8, cs, kCGImageAlphaNone);
+    CGColorSpaceRelease(cs);
+    if (!ctx) return NO;
+    CGContextDrawImage(ctx, CGRectMake(0, 0, 8, 8), img.CGImage);
+    CGContextRelease(ctx);
+    for (int i = 0; i < 64; i++) if (px[i] > 12) return NO;
+    return YES;
+}
 
 @implementation APPickerViewController
 
@@ -562,9 +577,17 @@
     [_dupButton addTarget:self action:@selector(duplicateSelected) forControlEvents:UIControlEventTouchUpInside];
     _dupButton.hidden = !self.browseMode;
 
-    UIStackView *buttons = [[UIStackView alloc] initWithArrangedSubviews:@[_shareButton, _dupButton, _deleteButton]];
+    UIButtonConfiguration *ccfg = [UIButtonConfiguration filledButtonConfiguration];
+    ccfg.baseBackgroundColor = UIColor.systemTealColor;
+    ccfg.cornerStyle = UIButtonConfigurationCornerStyleLarge;
+    ccfg.image = [UIImage systemImageNamed:@"doc.on.doc"];
+    _pasteCopyButton = [UIButton buttonWithConfiguration:ccfg primaryAction:nil];
+    [_pasteCopyButton addTarget:self action:@selector(copySelected) forControlEvents:UIControlEventTouchUpInside];
+    _pasteCopyButton.hidden = !self.browseMode;
+
+    UIStackView *buttons = [[UIStackView alloc] initWithArrangedSubviews:@[_shareButton, _pasteCopyButton, _dupButton, _deleteButton]];
     buttons.axis = UILayoutConstraintAxisHorizontal;
-    buttons.spacing = 8;
+    buttons.spacing = self.browseMode ? 6 : 8;
     buttons.distribution = UIStackViewDistributionFillEqually;
     buttons.translatesAutoresizingMaskIntoConstraints = NO;
 
@@ -605,7 +628,7 @@
 - (void)setButton:(UIButton *)b title:(NSString *)title {
     UIButtonConfiguration *cfg = b.configuration;
     cfg.attributedTitle = [[NSAttributedString alloc] initWithString:title
-                                                          attributes:@{NSFontAttributeName: [UIFont systemFontOfSize:self.browseMode ? 15 : 17 weight:UIFontWeightBold]}];
+                                                          attributes:@{NSFontAttributeName: [UIFont systemFontOfSize:self.browseMode ? 13 : 17 weight:UIFontWeightBold]}];
     cfg.imagePlacement = self.browseMode ? NSDirectionalRectEdgeTop : NSDirectionalRectEdgeLeading;
     cfg.imagePadding = self.browseMode ? 2 : 6;
     b.configuration = cfg;
@@ -617,6 +640,8 @@
         self.barLabel.text = [NSString stringWithFormat:@"Tìm thấy %lu · chọn %lu", (unsigned long)self.assets.count, (unsigned long)n];
         [self setButton:self.shareButton title:@"Chia sẻ"];
         [self setButton:self.dupButton title:@"Nhân bản"];
+        [self setButton:self.pasteCopyButton title:@"Sao chép"];
+        self.pasteCopyButton.enabled = n > 0;
         [self setButton:self.deleteButton title:n ? [NSString stringWithFormat:@"Xoá %lu", (unsigned long)n] : @"Xoá"];
         self.shareButton.enabled = n > 0;
         self.dupButton.enabled = n > 0;
@@ -732,6 +757,57 @@ static NSString *APExt(NSString *uti) {
                 av.popoverPresentationController.sourceView = self.shareButton;
                 av.popoverPresentationController.sourceRect = self.shareButton.bounds;
                 [self presentViewController:av animated:YES completion:nil];
+            }];
+        });
+    });
+}
+
+// Sao chep vao bo nho tam: dan duoc vao Facebook, Zalo, Messenger, Ghi chu...
+- (void)copySelected {
+    NSArray<PHAsset *> *list = [self selectedAssets];
+    if (!list.count) return;
+    if (list.count > 30) { [self showAlert:@"Nhiều quá" message:@"Sao chép tối đa 30 mục mỗi lần (bộ nhớ tạm có giới hạn)."]; return; }
+    UIAlertController *hud = [self showHUD:@"Đang sao chép…"];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSMutableArray<NSDictionary *> *items = [NSMutableArray array];
+        NSUInteger i = 0, videos = 0;
+        for (PHAsset *a in list) {
+            i++;
+            NSString *msg = [NSString stringWithFormat:@"%lu / %lu", (unsigned long)i, (unsigned long)list.count];
+            dispatch_async(dispatch_get_main_queue(), ^{ hud.message = msg; });
+            @autoreleasepool {
+                @try {
+                    if (a.mediaType == PHAssetMediaTypeVideo) {
+                        NSURL *u = APVideoURL(a);
+                        NSData *d = u ? [NSData dataWithContentsOfURL:u options:NSDataReadingMappedIfSafe error:nil] : nil;
+                        if (d) {
+                            NSString *type = [u.pathExtension.lowercaseString isEqualToString:@"mp4"] ? @"public.mpeg-4" : @"com.apple.quicktime-movie";
+                            [items addObject:@{type: d}];
+                            videos++;
+                        }
+                    } else {
+                        NSString *uti = nil;
+                        NSData *d = APImageData(a, &uti);
+                        if (!d) continue;
+                        // doi sang JPEG cho moi app deu dan duoc (HEIC/RAW nhieu app khong nhan)
+                        if (![uti containsString:@"jpeg"] && ![uti containsString:@"png"]) {
+                            UIImage *img = [UIImage imageWithData:d];
+                            NSData *j = img ? UIImageJPEGRepresentation(img, 0.92) : nil;
+                            if (j) { d = j; uti = @"public.jpeg"; }
+                        }
+                        [items addObject:@{([uti containsString:@"png"] ? @"public.png" : @"public.jpeg"): d}];
+                    }
+                } @catch (NSException *e) {}
+            }
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self closeHUD:hud then:^{
+                if (!items.count) { [self showAlert:@"Lỗi" message:@"Không lấy được ảnh (ảnh trên iCloud chưa tải?)."]; return; }
+                UIPasteboard.generalPasteboard.items = items;
+                [[UINotificationFeedbackGenerator new] notificationOccurred:UINotificationFeedbackTypeSuccess];
+                [self showAlert:@"Đã sao chép"
+                        message:[NSString stringWithFormat:@"%lu mục%@ đã vào bộ nhớ tạm.\nMở Facebook / Zalo / Messenger rồi giữ ô nhập → Dán.",
+                                 (unsigned long)items.count, videos ? [NSString stringWithFormat:@" (%lu video)", (unsigned long)videos] : @""]];
             }];
         });
     });
@@ -1000,15 +1076,17 @@ static NSString *APExt(NSString *uti) {
                                             resultHandler:^(UIImage *img, NSDictionary *info) {
         BOOL degraded = [info[PHImageResultIsDegradedKey] boolValue];
         BOOL cancelled = [info[PHImageCancelledKey] boolValue];
-        if (img) {
+        if (img && !(!degraded && APLooksBlack(img))) {
             if (!degraded) [ws.thumbCache setObject:img forKey:aid];
             if ([wc.assetID isEqualToString:aid]) wc.imageView.image = img;
             return;
         }
         if (degraded || cancelled) return;
+        UIImage *blackOne = img; // anh den tu iOS -> thu giai ma lai tu file goc
         // Bo tai nhanh tra ve rong -> thu cach 2: doc du lieu anh roi tu thu nho (ImageIO)
         BOOL inCloud = [info[PHImageResultIsInCloudKey] boolValue];
         [ws fallbackThumbFor:a size:target completion:^(UIImage *fb, NSString *reason) {
+            if (!fb && blackOne) fb = blackOne; // giai ma lai cung khong duoc -> anh that su den
             if (fb) [ws.thumbCache setObject:fb forKey:aid];
             if (![wc.assetID isEqualToString:aid]) return;
             if (fb) { wc.imageView.image = fb; return; }
@@ -1066,7 +1144,11 @@ static NSString *APExt(NSString *uti) {
         UIAction *info = [UIAction actionWithTitle:[NSString stringWithFormat:@"%@ · %ld×%ld", a.creationDate ? [f stringFromDate:a.creationDate] : @"?", (long)a.pixelWidth, (long)a.pixelHeight]
                                              image:[UIImage systemImageNamed:@"info.circle"] identifier:nil handler:^(UIAction *x) {}];
         info.attributes = UIMenuElementAttributesDisabled;
-        return [UIMenu menuWithTitle:@"" children:@[toggle, group, info]];
+        PHAssetResource *res = [PHAssetResource assetResourcesForAsset:a].firstObject;
+        UIAction *file = [UIAction actionWithTitle:[NSString stringWithFormat:@"%@ · %@", res.originalFilename ?: @"?", res.uniformTypeIdentifier ?: @"?"]
+                                             image:[UIImage systemImageNamed:@"doc"] identifier:nil handler:^(UIAction *x) {}];
+        file.attributes = UIMenuElementAttributesDisabled;
+        return [UIMenu menuWithTitle:@"" children:@[toggle, group, info, file]];
     }];
 }
 
