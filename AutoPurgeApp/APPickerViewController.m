@@ -271,7 +271,22 @@ static UIImage *APRasterize(UIImage *img, CGSize px) {
 }
 
 // Doc file GOC (chua chinh sua) qua PHAssetResourceManager roi tu thu nho bang ImageIO
-static UIImage *APThumbFromOriginal(PHAsset *a, CGFloat maxPx) {
+static NSOperationQueue *APDecodeQueue(void) {
+    static NSOperationQueue *q;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        q = [NSOperationQueue new];
+        q.maxConcurrentOperationCount = 3; // it luong -> khong ket nhau
+        q.qualityOfService = NSQualityOfServiceUserInitiated;
+        q.name = @"AutoPurge.decode";
+    });
+    return q;
+}
+
+static UIImage *APThumbFromOriginalEx(PHAsset *a, CGFloat maxPx, BOOL preferFull);
+static UIImage *APThumbFromOriginal(PHAsset *a, CGFloat maxPx) { return APThumbFromOriginalEx(a, maxPx, maxPx > 600); }
+
+static UIImage *APThumbFromOriginalEx(PHAsset *a, CGFloat maxPx, BOOL preferFull) {
     PHAssetResource *res = nil;
     for (PHAssetResource *r in [PHAssetResource assetResourcesForAsset:a])
         if (r.type == PHAssetResourceTypePhoto) { res = r; break; }
@@ -283,13 +298,15 @@ static UIImage *APThumbFromOriginal(PHAsset *a, CGFloat maxPx) {
     [[PHAssetResourceManager defaultManager] requestDataForAssetResource:res options:o
         dataReceivedHandler:^(NSData *chunk) { [buf appendData:chunk]; }
         completionHandler:^(NSError *e) { dispatch_semaphore_signal(sem); }];
-    dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(30 * NSEC_PER_SEC)));
+    dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(20 * NSEC_PER_SEC)));
     if (!buf.length) return nil;
     CGImageSourceRef src = CGImageSourceCreateWithData((__bridge CFDataRef)buf, NULL);
     if (!src) return nil;
     UIImage *img = nil;
     // 1) giai ma day du anh goc -> net. 2) neu hong/den: dung anh xem truoc nhung san (mo hon)
-    for (NSString *mode in @[(id)kCGImageSourceCreateThumbnailFromImageAlways, (id)kCGImageSourceCreateThumbnailFromImageIfAbsent]) {
+    NSArray *modes = preferFull ? @[(id)kCGImageSourceCreateThumbnailFromImageAlways, (id)kCGImageSourceCreateThumbnailFromImageIfAbsent]
+                                : @[(id)kCGImageSourceCreateThumbnailFromImageIfAbsent, (id)kCGImageSourceCreateThumbnailFromImageAlways];
+    for (NSString *mode in modes) {
         NSDictionary *opts = @{mode: @YES,
                                (id)kCGImageSourceCreateThumbnailWithTransform: @YES,
                                (id)kCGImageSourceShouldCacheImmediately: @YES,
@@ -420,27 +437,9 @@ static UIImage *APThumbFromOriginal(PHAsset *a, CGFloat maxPx) {
         }];
         return;
     }
-    [self.imageManager requestImageDataAndOrientationForAsset:a options:o
-        resultHandler:^(NSData *data, NSString *uti, CGImagePropertyOrientation ori, NSDictionary *info) {
-        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-            UIImage *img = nil;
-            if (data) {
-                CGImageSourceRef src = CGImageSourceCreateWithData((__bridge CFDataRef)data, NULL);
-                if (src) {
-                    NSDictionary *opts = @{(id)kCGImageSourceCreateThumbnailFromImageAlways: @YES,
-                                           (id)kCGImageSourceCreateThumbnailWithTransform: @YES,
-                                           (id)kCGImageSourceThumbnailMaxPixelSize: @(MAX(size.width, size.height))};
-                    CGImageRef cg = CGImageSourceCreateThumbnailAtIndex(src, 0, (__bridge CFDictionaryRef)opts);
-                    if (cg) { img = [UIImage imageWithCGImage:cg]; CGImageRelease(cg); }
-                    CFRelease(src);
-                }
-            }
-            if (img && APLooksBlack(img)) img = nil;
-            if (!img) img = APThumbFromOriginal(a, MAX(size.width, size.height)); // cach 3: file goc chua chinh sua
-            NSError *err = info[PHImageErrorKey];
-            NSString *reason = data ? @"Không đọc được" : (err ? [NSString stringWithFormat:@"Lỗi %ld", (long)err.code] : @"Không tải được");
-            dispatch_async(dispatch_get_main_queue(), ^{ done(img, img ? nil : reason); });
-        });
+    [APDecodeQueue() addOperationWithBlock:^{
+        UIImage *img = APThumbFromOriginal(a, MAX(size.width, size.height));
+        dispatch_async(dispatch_get_main_queue(), ^{ done(img, img ? nil : @"Không đọc được"); });
     }];
 }
 
@@ -1136,14 +1135,15 @@ static NSString *APExt(NSString *uti) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         if (![wc.assetID isEqualToString:aid] || wc.imageView.image || [ws.thumbCache objectForKey:aid]) return;
         if (a.mediaType != PHAssetMediaTypeImage) return;
-        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        [APDecodeQueue() addOperationWithBlock:^{
+            if (![wc.assetID isEqualToString:aid]) return; // o da cuon di
             UIImage *fb = APThumbFromOriginal(a, MAX(target.width, target.height));
             dispatch_async(dispatch_get_main_queue(), ^{
                 if (!fb) return;
                 [ws.thumbCache setObject:fb forKey:aid];
                 if ([wc.assetID isEqualToString:aid] && !wc.imageView.image) wc.imageView.image = fb;
             });
-        });
+        }];
     });
     c.requestID = [self.imageManager requestImageForAsset:a targetSize:target contentMode:PHImageContentModeAspectFill options:o
                                             resultHandler:^(UIImage *img, NSDictionary *info) {
@@ -1200,10 +1200,10 @@ static NSString *APExt(NSString *uti) {
             if (img) img = APRasterize(img, CGSizeMake(1200, 1200));
         if (img && !APLooksBlack(img)) { iv.image = img; return; }
             if ([info[PHImageResultIsDegradedKey] boolValue]) return;
-            dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            [APDecodeQueue() addOperationWithBlock:^{
                 UIImage *fb = APThumbFromOriginal(a, 1200);
                 dispatch_async(dispatch_get_main_queue(), ^{ if (fb) iv.image = fb; });
-            });
+            }];
         }];
         return vc;
     } actionProvider:^UIMenu *(NSArray<UIMenuElement *> *suggested) {
