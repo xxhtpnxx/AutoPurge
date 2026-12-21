@@ -2,6 +2,7 @@
 #import "APCleaner.h"
 #import <AVFoundation/AVFoundation.h>
 #import <Metal/Metal.h>
+#import <ImageIO/ImageIO.h>
 
 #pragma mark - Cell
 
@@ -82,6 +83,22 @@
     return self;
 }
 
+- (void)showProblem:(NSString *)symbol text:(NSString *)text {
+    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:22 weight:UIImageSymbolWeightSemibold];
+    UIImage *icon = [[UIImage systemImageNamed:symbol withConfiguration:cfg] imageWithTintColor:UIColor.secondaryLabelColor renderingMode:UIImageRenderingModeAlwaysOriginal];
+    CGSize sz = self.contentView.bounds.size;
+    UIGraphicsImageRenderer *r = [[UIGraphicsImageRenderer alloc] initWithSize:sz];
+    self.imageView.image = [r imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+        [UIColor.tertiarySystemFillColor setFill];
+        UIRectFill(CGRectMake(0, 0, sz.width, sz.height));
+        CGSize is = icon.size;
+        [icon drawInRect:CGRectMake((sz.width - is.width) / 2, sz.height / 2 - is.height - 2, is.width, is.height)];
+        NSDictionary *at = @{NSFontAttributeName: [UIFont systemFontOfSize:11 weight:UIFontWeightSemibold], NSForegroundColorAttributeName: UIColor.secondaryLabelColor};
+        CGSize ts = [text sizeWithAttributes:at];
+        [text drawAtPoint:CGPointMake((sz.width - ts.width) / 2, sz.height / 2 + 4) withAttributes:at];
+    }];
+}
+
 - (void)setChecked:(BOOL)on {
     UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:22 weight:UIImageSymbolWeightBold];
     if (on) {
@@ -96,7 +113,7 @@
 
 - (void)prepareForReuse {
     [super prepareForReuse];
-    if (self.requestID) [[PHImageManager defaultManager] cancelImageRequest:self.requestID];
+    // khong huy request: ket qua cu se bi bo qua nho kiem tra assetID
     self.requestID = 0;
     self.imageView.image = nil;
     self.badge.text = nil;
@@ -206,6 +223,8 @@
 @property (nonatomic, strong) UIButton *shareButton;
 @property (nonatomic, strong) UIButton *dupButton;
 @property (nonatomic, strong) UISegmentedControl *modeControl;
+@property (nonatomic, strong) PHCachingImageManager *imageManager;
+@property (nonatomic, strong) NSCache<NSString *, UIImage *> *thumbCache;
 // keo de chon nhieu
 @property (nonatomic, strong) NSIndexPath *panStart;
 @property (nonatomic, assign) BOOL panMode;
@@ -221,6 +240,9 @@
         _loader = [loader copy];
         _selected = [NSMutableSet set];
         _collapsed = [NSMutableSet set];
+        _imageManager = [PHCachingImageManager new];
+        _thumbCache = [NSCache new];
+        _thumbCache.countLimit = 1500;
         self.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeNever;
     }
     return self;
@@ -301,6 +323,73 @@
             [self regroup];
         });
     });
+}
+
+#pragma mark - thumbnail du phong
+
+- (void)fallbackThumbFor:(PHAsset *)a size:(CGSize)size completion:(void (^)(UIImage *img, NSString *reason))done {
+    PHImageRequestOptions *o = [PHImageRequestOptions new];
+    o.networkAccessAllowed = YES;
+    o.version = PHImageRequestOptionsVersionCurrent;
+    o.deliveryMode = PHImageRequestOptionsDeliveryModeHighQualityFormat;
+    if (a.mediaType == PHAssetMediaTypeVideo) {
+        // video: lay khung hinh dau
+        [self.imageManager requestAVAssetForVideo:a options:nil resultHandler:^(AVAsset *av, AVAudioMix *mix, NSDictionary *info) {
+            UIImage *img = nil;
+            if (av) {
+                AVAssetImageGenerator *g = [AVAssetImageGenerator assetImageGeneratorWithAsset:av];
+                g.appliesPreferredTrackTransform = YES;
+                g.maximumSize = size;
+                CGImageRef cg = [g copyCGImageAtTime:kCMTimeZero actualTime:NULL error:nil];
+                if (cg) { img = [UIImage imageWithCGImage:cg]; CGImageRelease(cg); }
+            }
+            dispatch_async(dispatch_get_main_queue(), ^{ done(img, img ? nil : @"Video lỗi"); });
+        }];
+        return;
+    }
+    [self.imageManager requestImageDataAndOrientationForAsset:a options:o
+        resultHandler:^(NSData *data, NSString *uti, CGImagePropertyOrientation ori, NSDictionary *info) {
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            UIImage *img = nil;
+            if (data) {
+                CGImageSourceRef src = CGImageSourceCreateWithData((__bridge CFDataRef)data, NULL);
+                if (src) {
+                    NSDictionary *opts = @{(id)kCGImageSourceCreateThumbnailFromImageAlways: @YES,
+                                           (id)kCGImageSourceCreateThumbnailWithTransform: @YES,
+                                           (id)kCGImageSourceThumbnailMaxPixelSize: @(MAX(size.width, size.height))};
+                    CGImageRef cg = CGImageSourceCreateThumbnailAtIndex(src, 0, (__bridge CFDictionaryRef)opts);
+                    if (cg) { img = [UIImage imageWithCGImage:cg]; CGImageRelease(cg); }
+                    CFRelease(src);
+                }
+            }
+            NSError *err = info[PHImageErrorKey];
+            NSString *reason = data ? @"Không đọc được" : (err ? [NSString stringWithFormat:@"Lỗi %ld", (long)err.code] : @"Không tải được");
+            dispatch_async(dispatch_get_main_queue(), ^{ done(img, img ? nil : reason); });
+        });
+    }];
+}
+
+// Tai truoc anh thu nho quanh vung dang xem
+- (void)scrollViewDidScroll:(UIScrollView *)sv {
+    if (!self.groups.count) return;
+    NSArray *vis = self.collectionView.indexPathsForVisibleItems;
+    if (!vis.count) return;
+    NSIndexPath *last = [vis valueForKeyPath:@"@max.self"];
+    NSMutableArray *ahead = [NSMutableArray array];
+    NSInteger sec = last.section, item = last.item + 1;
+    while (ahead.count < 24 && sec < (NSInteger)self.groups.count) {
+        NSInteger cnt = [self.collectionView numberOfItemsInSection:sec];
+        if (item < cnt) { [ahead addObject:[self assetAt:[NSIndexPath indexPathForItem:item inSection:sec]]]; item++; }
+        else { sec++; item = 0; }
+    }
+    if (!ahead.count) return;
+    CGFloat scale = UIScreen.mainScreen.scale;
+    CGSize size = [self collectionView:self.collectionView layout:self.collectionView.collectionViewLayout sizeForItemAtIndexPath:last];
+    PHImageRequestOptions *o = [PHImageRequestOptions new];
+    o.resizeMode = PHImageRequestOptionsResizeModeFast;
+    o.networkAccessAllowed = YES;
+    [self.imageManager startCachingImagesForAssets:ahead targetSize:CGSizeMake(size.width * scale, size.height * scale)
+                                       contentMode:PHImageContentModeAspectFill options:o];
 }
 
 #pragma mark - data
@@ -895,18 +984,36 @@ static NSString *APExt(NSString *uti) {
 
     CGFloat scale = UIScreen.mainScreen.scale;
     CGSize size = [self collectionView:cv layout:cv.collectionViewLayout sizeForItemAtIndexPath:ip];
+    CGSize target = CGSizeMake(size.width * scale, size.height * scale);
+    NSString *aid = a.localIdentifier;
+
+    UIImage *cached = [self.thumbCache objectForKey:aid];
+    if (cached) { c.imageView.image = cached; return c; }
+
     PHImageRequestOptions *o = [PHImageRequestOptions new];
     o.deliveryMode = PHImageRequestOptionsDeliveryModeOpportunistic;
     o.resizeMode = PHImageRequestOptionsResizeModeFast;
     o.networkAccessAllowed = YES;
-    NSString *aid = a.localIdentifier;
     __weak APAssetCell *wc = c;
-    c.requestID = [[PHImageManager defaultManager] requestImageForAsset:a
-                                                             targetSize:CGSizeMake(size.width * scale, size.height * scale)
-                                                            contentMode:PHImageContentModeAspectFill
-                                                                options:o
-                                                          resultHandler:^(UIImage *img, NSDictionary *info) {
-        if ([wc.assetID isEqualToString:aid] && img) wc.imageView.image = img;
+    __weak typeof(self) ws = self;
+    c.requestID = [self.imageManager requestImageForAsset:a targetSize:target contentMode:PHImageContentModeAspectFill options:o
+                                            resultHandler:^(UIImage *img, NSDictionary *info) {
+        BOOL degraded = [info[PHImageResultIsDegradedKey] boolValue];
+        BOOL cancelled = [info[PHImageCancelledKey] boolValue];
+        if (img) {
+            if (!degraded) [ws.thumbCache setObject:img forKey:aid];
+            if ([wc.assetID isEqualToString:aid]) wc.imageView.image = img;
+            return;
+        }
+        if (degraded || cancelled) return;
+        // Bo tai nhanh tra ve rong -> thu cach 2: doc du lieu anh roi tu thu nho (ImageIO)
+        BOOL inCloud = [info[PHImageResultIsInCloudKey] boolValue];
+        [ws fallbackThumbFor:a size:target completion:^(UIImage *fb, NSString *reason) {
+            if (fb) [ws.thumbCache setObject:fb forKey:aid];
+            if (![wc.assetID isEqualToString:aid]) return;
+            if (fb) { wc.imageView.image = fb; return; }
+            [wc showProblem:inCloud ? @"icloud.slash" : @"exclamationmark.triangle.fill" text:inCloud ? @"iCloud" : reason];
+        }];
     }];
     return c;
 }
