@@ -246,6 +246,34 @@ static BOOL APLooksBlack(UIImage *img) {
     return YES;
 }
 
+// Doc file GOC (chua chinh sua) qua PHAssetResourceManager roi tu thu nho bang ImageIO
+static UIImage *APThumbFromOriginal(PHAsset *a, CGFloat maxPx) {
+    PHAssetResource *res = nil;
+    for (PHAssetResource *r in [PHAssetResource assetResourcesForAsset:a])
+        if (r.type == PHAssetResourceTypePhoto) { res = r; break; }
+    if (!res) return nil;
+    PHAssetResourceRequestOptions *o = [PHAssetResourceRequestOptions new];
+    o.networkAccessAllowed = YES;
+    NSMutableData *buf = [NSMutableData data];
+    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+    [[PHAssetResourceManager defaultManager] requestDataForAssetResource:res options:o
+        dataReceivedHandler:^(NSData *chunk) { [buf appendData:chunk]; }
+        completionHandler:^(NSError *e) { dispatch_semaphore_signal(sem); }];
+    dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(30 * NSEC_PER_SEC)));
+    if (!buf.length) return nil;
+    CGImageSourceRef src = CGImageSourceCreateWithData((__bridge CFDataRef)buf, NULL);
+    if (!src) return nil;
+    NSDictionary *opts = @{(id)kCGImageSourceCreateThumbnailFromImageIfAbsent: @YES,  // uu tien thumbnail nhung san trong file
+                           (id)kCGImageSourceCreateThumbnailWithTransform: @YES,
+                           (id)kCGImageSourceThumbnailMaxPixelSize: @(maxPx)};
+    CGImageRef cg = CGImageSourceCreateThumbnailAtIndex(src, 0, (__bridge CFDictionaryRef)opts);
+    CFRelease(src);
+    if (!cg) return nil;
+    UIImage *img = [UIImage imageWithCGImage:cg];
+    CGImageRelease(cg);
+    return APLooksBlack(img) ? nil : img;
+}
+
 @implementation APPickerViewController
 
 - (instancetype)initWithTitle:(NSString *)title loader:(NSArray<PHAsset *> *(^)(void))loader {
@@ -377,6 +405,8 @@ static BOOL APLooksBlack(UIImage *img) {
                     CFRelease(src);
                 }
             }
+            if (img && APLooksBlack(img)) img = nil;
+            if (!img) img = APThumbFromOriginal(a, MAX(size.width, size.height)); // cach 3: file goc chua chinh sua
             NSError *err = info[PHImageErrorKey];
             NSString *reason = data ? @"Không đọc được" : (err ? [NSString stringWithFormat:@"Lỗi %ld", (long)err.code] : @"Không tải được");
             dispatch_async(dispatch_get_main_queue(), ^{ done(img, img ? nil : reason); });
@@ -1123,7 +1153,12 @@ static NSString *APExt(NSString *uti) {
         o.deliveryMode = PHImageRequestOptionsDeliveryModeOpportunistic;
         o.networkAccessAllowed = YES;
         [[PHImageManager defaultManager] requestImageForAsset:a targetSize:CGSizeMake(1200, 1200) contentMode:PHImageContentModeAspectFit options:o resultHandler:^(UIImage *img, NSDictionary *info) {
-            if (img) iv.image = img;
+            if (img && !APLooksBlack(img)) { iv.image = img; return; }
+            if ([info[PHImageResultIsDegradedKey] boolValue]) return;
+            dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+                UIImage *fb = APThumbFromOriginal(a, 1200);
+                dispatch_async(dispatch_get_main_queue(), ^{ if (fb) iv.image = fb; });
+            });
         }];
         return vc;
     } actionProvider:^UIMenu *(NSArray<UIMenuElement *> *suggested) {
@@ -1148,7 +1183,20 @@ static NSString *APExt(NSString *uti) {
         UIAction *file = [UIAction actionWithTitle:[NSString stringWithFormat:@"%@ · %@", res.originalFilename ?: @"?", res.uniformTypeIdentifier ?: @"?"]
                                              image:[UIImage systemImageNamed:@"doc"] identifier:nil handler:^(UIAction *x) {}];
         file.attributes = UIMenuElementAttributesDisabled;
-        return [UIMenu menuWithTitle:@"" children:@[toggle, group, info, file]];
+        NSMutableArray *types = [NSMutableArray array];
+        for (PHAssetResource *r in [PHAssetResource assetResourcesForAsset:a]) {
+            NSDictionary *names = @{@(PHAssetResourceTypePhoto): @"gốc", @(PHAssetResourceTypeFullSizePhoto): @"đã sửa",
+                                    @(PHAssetResourceTypeAdjustmentData): @"chỉnh", @(PHAssetResourceTypePairedVideo): @"live",
+                                    @(PHAssetResourceTypeAlternatePhoto): @"phụ", @(PHAssetResourceTypeVideo): @"video"};
+            [types addObject:names[@(r.type)] ?: [NSString stringWithFormat:@"%ld", (long)r.type]];
+        }
+        static NSString *gpuName;
+        static dispatch_once_t gonce;
+        dispatch_once(&gonce, ^{ id<MTLDevice> d = MTLCreateSystemDefaultDevice(); gpuName = d ? d.name : @"KHÔNG CÓ"; });
+        UIAction *diag = [UIAction actionWithTitle:[NSString stringWithFormat:@"GPU: %@ · %@", gpuName, [types componentsJoinedByString:@", "]]
+                                             image:[UIImage systemImageNamed:@"stethoscope"] identifier:nil handler:^(UIAction *x) {}];
+        diag.attributes = UIMenuElementAttributesDisabled;
+        return [UIMenu menuWithTitle:@"" children:@[toggle, group, info, file, diag]];
     }];
 }
 
