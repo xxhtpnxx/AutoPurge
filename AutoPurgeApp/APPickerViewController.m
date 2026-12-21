@@ -320,6 +320,60 @@ static UIImage *APDecodeSoftware(NSData *data, CGFloat maxPx, BOOL embeddedFirst
     return img;
 }
 
+// Anh xem truoc JPEG ma app Anh da luu san cho tung anh:
+// /var/mobile/Media/PhotoData/Thumbnails/V2/<directory>/<filename>/5005.JPG ...
+// Doc bang CPU, khong can GPU / bo giai ma HEIC.
+static NSString *APPhotosThumbPath(PHAsset *a) {
+    NSString *dir = nil, *name = nil;
+    @try { dir = [a valueForKey:@"directory"]; name = [a valueForKey:@"filename"]; } @catch (NSException *e) {}
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *root = @"/var/mobile/Media/PhotoData/Thumbnails/V2";
+    NSMutableArray *folders = [NSMutableArray array];
+    if (dir.length && name.length) [folders addObject:[[root stringByAppendingPathComponent:dir] stringByAppendingPathComponent:name]];
+    if (!name.length) name = [PHAssetResource assetResourcesForAsset:a].firstObject.originalFilename;
+    if (name.length && !folders.count) {
+        // khong biet thu muc -> do trong DCIM/*
+        NSString *dcim = [root stringByAppendingPathComponent:@"DCIM"];
+        for (NSString *sub in [fm contentsOfDirectoryAtPath:dcim error:nil])
+            [folders addObject:[[dcim stringByAppendingPathComponent:sub] stringByAppendingPathComponent:name]];
+    }
+    NSString *best = nil; unsigned long long bestSize = 0;
+    for (NSString *f in folders) {
+        for (NSString *file in [fm contentsOfDirectoryAtPath:f error:nil]) {
+            NSString *ext = file.pathExtension.lowercaseString;
+            if (![ext isEqualToString:@"jpg"] && ![ext isEqualToString:@"jpeg"]) continue;
+            NSString *full = [f stringByAppendingPathComponent:file];
+            unsigned long long sz = [[fm attributesOfItemAtPath:full error:nil] fileSize];
+            if (sz > bestSize) { bestSize = sz; best = full; }
+        }
+        if (best) break;
+    }
+    return best;
+}
+
+static NSString *gAPThumbReason;
+static UIImage *APPhotosThumb(PHAsset *a, CGFloat maxPx) {
+    NSString *path = APPhotosThumbPath(a);
+    if (!path) { gAPThumbReason = @"ko thấy JPEG"; return nil; }
+    gAPThumbReason = @"JPEG đen";
+    NSData *d = [NSData dataWithContentsOfFile:path];
+    if (!d.length) return nil;
+    CGImageSourceRef src = CGImageSourceCreateWithData((__bridge CFDataRef)d, (__bridge CFDictionaryRef)@{@"kCGImageSourceUseHardwareAcceleration": @NO});
+    if (!src) return nil;
+    NSDictionary *opts = @{(id)kCGImageSourceCreateThumbnailFromImageAlways: @YES,
+                           (id)kCGImageSourceCreateThumbnailWithTransform: @YES,
+                           (id)kCGImageSourceShouldCacheImmediately: @YES,
+                           @"kCGImageSourceUseHardwareAcceleration": @NO,
+                           (id)kCGImageSourceThumbnailMaxPixelSize: @(maxPx)};
+    CGImageRef cg = CGImageSourceCreateThumbnailAtIndex(src, 0, (__bridge CFDictionaryRef)opts);
+    CFRelease(src);
+    if (!cg) return nil;
+    UIImage *img = [UIImage imageWithCGImage:cg];
+    CGImageRelease(cg);
+    UIImage *r = APRasterize(img, CGSizeMake(maxPx, maxPx));
+    return (r && !APLooksBlack(r)) ? r : nil;
+}
+
 // Doc file GOC (chua chinh sua) qua PHAssetResourceManager roi tu thu nho bang ImageIO
 static NSOperationQueue *APDecodeQueue(void) {
     static NSOperationQueue *q;
@@ -338,6 +392,8 @@ static UIImage *APThumbFromOriginalEx(PHAsset *a, CGFloat maxPx, BOOL preferFull
 static UIImage *APThumbFromOriginal(PHAsset *a, CGFloat maxPx) { return APThumbFromOriginalEx(a, maxPx, maxPx > 600); }
 
 static UIImage *APThumbFromOriginalEx(PHAsset *a, CGFloat maxPx, BOOL preferFull) {
+    UIImage *pt = APPhotosThumb(a, maxPx);
+    if (pt) return pt;
     PHAssetResource *res = nil;
     for (PHAssetResource *r in [PHAssetResource assetResourcesForAsset:a])
         if (r.type == PHAssetResourceTypePhoto) { res = r; break; }
@@ -354,28 +410,8 @@ static UIImage *APThumbFromOriginalEx(PHAsset *a, CGFloat maxPx, BOOL preferFull
     // 1) giai ma bang CPU -> chac chan hien duoc
     UIImage *sw = APDecodeSoftware(buf, maxPx, !preferFull);
     if (sw) return sw;
-    gAPOrigReason = @"CPU giải mã lỗi";
-    // 2) du phong: giai ma phan cung, dung thang (co the den)
-    CGImageSourceRef src = CGImageSourceCreateWithData((__bridge CFDataRef)buf, NULL);
-    if (!src) { gAPOrigReason = @"nguồn lỗi"; return nil; }
-    UIImage *img = nil;
-    // 1) giai ma day du anh goc -> net. 2) neu hong/den: dung anh xem truoc nhung san (mo hon)
-    NSArray *modes = preferFull ? @[(id)kCGImageSourceCreateThumbnailFromImageAlways, (id)kCGImageSourceCreateThumbnailFromImageIfAbsent]
-                                : @[(id)kCGImageSourceCreateThumbnailFromImageIfAbsent, (id)kCGImageSourceCreateThumbnailFromImageAlways];
-    for (NSString *mode in modes) {
-        NSDictionary *opts = @{mode: @YES,
-                               (id)kCGImageSourceCreateThumbnailWithTransform: @YES,
-                               (id)kCGImageSourceShouldCacheImmediately: @YES,
-                               (id)kCGImageSourceThumbnailMaxPixelSize: @(maxPx)};
-        CGImageRef cg = CGImageSourceCreateThumbnailAtIndex(src, 0, (__bridge CFDictionaryRef)opts);
-        if (!cg) { gAPOrigReason = @"giải mã lỗi"; continue; }
-        // Anh giai ma bang phan cung: app khong ve lai duoc nhung man hinh hien binh thuong -> dung thang, khong kiem tra
-        img = [UIImage imageWithCGImage:cg];
-        CGImageRelease(cg);
-        break;
-    }
-    CFRelease(src);
-    return img;
+    gAPOrigReason = [NSString stringWithFormat:@"%@ / CPU lỗi", gAPThumbReason ?: @"?"];
+    return nil;
 }
 
 @implementation APPickerViewController
@@ -907,13 +943,16 @@ static NSString *APExt(NSString *uti) {
                         NSString *uti = nil;
                         NSData *d = APImageData(a, &uti);
                         if (!d) continue;
-                        // doi sang JPEG cho moi app deu dan duoc (HEIC/RAW nhieu app khong nhan)
-                        if (![uti containsString:@"jpeg"] && ![uti containsString:@"png"]) {
-                            UIImage *img = APDecodeSoftware(d, 4096, NO) ?: [UIImage imageWithData:d];
-                            NSData *j = img ? UIImageJPEGRepresentation(img, 0.92) : nil;
-                            if (j) { d = j; uti = @"public.jpeg"; }
+                        if ([uti containsString:@"jpeg"] || [uti containsString:@"png"]) {
+                            [items addObject:@{([uti containsString:@"png"] ? @"public.png" : @"public.jpeg"): d}];
+                        } else {
+                            // HEIC: gui ban goc (app nao doc duoc HEIC thi lay ban nay) + ban JPEG tu anh xem truoc cua app Anh
+                            NSMutableDictionary *item = [NSMutableDictionary dictionaryWithObject:d forKey:uti ?: @"public.heic"];
+                            NSString *tp = APPhotosThumbPath(a);
+                            NSData *j = tp ? [NSData dataWithContentsOfFile:tp] : nil;
+                            if (j.length) item[@"public.jpeg"] = j;
+                            [items addObject:item];
                         }
-                        [items addObject:@{([uti containsString:@"png"] ? @"public.png" : @"public.jpeg"): d}];
                     }
                 } @catch (NSException *e) {}
             }
