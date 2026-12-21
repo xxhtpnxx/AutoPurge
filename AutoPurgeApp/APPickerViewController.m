@@ -10,6 +10,7 @@
 @property (nonatomic, strong) UIImageView *check;
 @property (nonatomic, strong) UIView *dim;
 @property (nonatomic, strong) UILabel *badge;
+@property (nonatomic, strong) UILabel *timeLabel;
 @property (nonatomic, copy) NSString *assetID;
 @property (nonatomic, assign) PHImageRequestID requestID;
 - (void)setChecked:(BOOL)on;
@@ -44,6 +45,23 @@
     _badge.layer.cornerRadius = 4;
     _badge.layer.masksToBounds = YES;
     [self.contentView addSubview:_badge];
+
+    _timeLabel = [UILabel new];
+    _timeLabel.font = [UIFont monospacedDigitSystemFontOfSize:11 weight:UIFontWeightBold];
+    _timeLabel.textColor = UIColor.whiteColor;
+    _timeLabel.backgroundColor = [UIColor colorWithWhite:0 alpha:0.55];
+    _timeLabel.textAlignment = NSTextAlignmentCenter;
+    _timeLabel.layer.cornerRadius = 5;
+    _timeLabel.layer.masksToBounds = YES;
+    _timeLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    _timeLabel.hidden = YES;
+    [self.contentView addSubview:_timeLabel];
+    [NSLayoutConstraint activateConstraints:@[
+        [_timeLabel.leadingAnchor constraintEqualToAnchor:self.contentView.leadingAnchor constant:4],
+        [_timeLabel.topAnchor constraintEqualToAnchor:self.contentView.topAnchor constant:4],
+        [_timeLabel.heightAnchor constraintEqualToConstant:17],
+        [_timeLabel.widthAnchor constraintGreaterThanOrEqualToConstant:40],
+    ]];
 
     _check = [UIImageView new];
     _check.translatesAutoresizingMaskIntoConstraints = NO;
@@ -83,6 +101,8 @@
     self.imageView.image = nil;
     self.badge.text = nil;
     self.badge.backgroundColor = nil;
+    self.timeLabel.text = nil;
+    self.timeLabel.hidden = YES;
 }
 
 @end
@@ -216,7 +236,7 @@
     [super viewDidLoad];
     self.view.backgroundColor = UIColor.systemBackgroundColor;
 
-    _modeControl = [[UISegmentedControl alloc] initWithItems:@[@"Thư mục", @"Ngày"]];
+    _modeControl = [[UISegmentedControl alloc] initWithItems:self.browseMode ? @[@"Thư mục", @"Ngày", @"Giờ"] : @[@"Thư mục", @"Ngày"]];
     _modeControl.selectedSegmentIndex = self.browseMode ? 1 : 0;
     self.groupMode = _modeControl.selectedSegmentIndex;
     [_modeControl addTarget:self action:@selector(modeChanged) forControlEvents:UIControlEventValueChanged];
@@ -361,12 +381,20 @@
     f.locale = [NSLocale localeWithLocaleIdentifier:@"vi_VN"];
     f.dateFormat = @"EEEE, dd/MM/yyyy";
 
-    NSArray *sorted = self.groupMode == 1
+    NSDateFormatter *hf = [NSDateFormatter new];
+    hf.locale = [NSLocale localeWithLocaleIdentifier:@"vi_VN"];
+    hf.dateFormat = @"EEEE dd/MM · HH:00";
+    NSArray *sorted = self.groupMode >= 1
         ? [self.assets sortedArrayUsingDescriptors:@[[NSSortDescriptor sortDescriptorWithKey:@"creationDate" ascending:NO]]]
         : self.assets;
     for (PHAsset *a in sorted) {
-        NSString *key = self.groupMode == 0 ? (self.folderOf[a.localIdentifier] ?: @"Khác")
-                                            : (a.creationDate ? [f stringFromDate:a.creationDate].capitalizedString : @"Không rõ ngày");
+        NSString *key;
+        if (self.groupMode == 0) key = self.folderOf[a.localIdentifier] ?: @"Khác";
+        else if (!a.creationDate) key = @"Không rõ ngày";
+        else if (self.groupMode == 2) {
+            NSDateComponents *c = [NSCalendar.currentCalendar components:NSCalendarUnitHour fromDate:a.creationDate];
+            key = [NSString stringWithFormat:@"%@–%02ld:59", [hf stringFromDate:a.creationDate].capitalizedString, (long)c.hour];
+        } else key = [f stringFromDate:a.creationDate].capitalizedString;
         if (!buckets[key]) { buckets[key] = [NSMutableArray array]; [order addObject:key]; }
         [buckets[key] addObject:a];
     }
@@ -375,6 +403,11 @@
         [order sortUsingComparator:^NSComparisonResult(NSString *x, NSString *y) {
             return [@(buckets[y].count) compare:@(buckets[x].count)];
         }];
+    }
+    if (self.browseMode && self.groupMode >= 1) {
+        // trong moi ngay / moi gio: xep tu som den muon (sang -> toi)
+        for (NSString *k in order)
+            [buckets[k] sortUsingDescriptors:@[[NSSortDescriptor sortDescriptorWithKey:@"creationDate" ascending:YES]]];
     }
     NSMutableArray *groups = [NSMutableArray array];
     for (NSString *k in order) [groups addObject:@{@"title": k, @"assets": buckets[k]}];
@@ -811,6 +844,20 @@ static NSString *APExt(NSString *uti) {
     NSMutableArray *parts = [NSMutableArray array];
     if (photos) [parts addObject:[NSString stringWithFormat:@"%lu ảnh", (unsigned long)photos]];
     if (videos) [parts addObject:[NSString stringWithFormat:@"%lu video", (unsigned long)videos]];
+    if (self.browseMode && list.count) {
+        NSDate *mn = nil, *mx = nil;
+        for (PHAsset *a in list) {
+            if (!a.creationDate) continue;
+            if (!mn || [a.creationDate compare:mn] == NSOrderedAscending) mn = a.creationDate;
+            if (!mx || [a.creationDate compare:mx] == NSOrderedDescending) mx = a.creationDate;
+        }
+        if (mn) {
+            NSDateFormatter *tf = [NSDateFormatter new];
+            tf.dateFormat = @"HH:mm";
+            [parts addObject:[mn isEqualToDate:mx] ? [tf stringFromDate:mn]
+                                                   : [NSString stringWithFormat:@"%@ → %@", [tf stringFromDate:mn], [tf stringFromDate:mx]]];
+        }
+    }
     [parts addObject:[NSString stringWithFormat:@"chọn %lu", (unsigned long)sel]];
 
     h.title.text = g[@"title"];
@@ -829,6 +876,13 @@ static NSString *APExt(NSString *uti) {
     c.assetID = a.localIdentifier;
     [c setChecked:[self.selected containsObject:a.localIdentifier]];
 
+    if (self.browseMode && a.creationDate) {
+        static NSDateFormatter *tf;
+        static dispatch_once_t once;
+        dispatch_once(&once, ^{ tf = [NSDateFormatter new]; tf.dateFormat = @"HH:mm"; });
+        c.timeLabel.text = [NSString stringWithFormat:@" %@ ", [tf stringFromDate:a.creationDate]];
+        c.timeLabel.hidden = NO;
+    }
     if ([self.keepIDs containsObject:a.localIdentifier]) {
         c.badge.text = @" ★ Giữ lại ";
         c.badge.backgroundColor = UIColor.systemGreenColor;
@@ -901,7 +955,7 @@ static NSString *APExt(NSString *uti) {
             [ws toggleGroup:ip.section];
         }];
         NSDateFormatter *f = [NSDateFormatter new];
-        f.dateFormat = @"HH:mm · dd/MM/yyyy";
+        f.dateFormat = @"HH:mm:ss · dd/MM/yyyy";
         UIAction *info = [UIAction actionWithTitle:[NSString stringWithFormat:@"%@ · %ld×%ld", a.creationDate ? [f stringFromDate:a.creationDate] : @"?", (long)a.pixelWidth, (long)a.pixelHeight]
                                              image:[UIImage systemImageNamed:@"info.circle"] identifier:nil handler:^(UIAction *x) {}];
         info.attributes = UIMenuElementAttributesDisabled;
