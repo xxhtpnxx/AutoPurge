@@ -1109,6 +1109,19 @@ static NSString *APExt(NSString *uti) {
     o.networkAccessAllowed = YES;
     __weak APAssetCell *wc = c;
     __weak typeof(self) ws = self;
+    // Hen gio: iOS khong tra anh trong 1s (treo vi khong co GPU) -> tu doc file goc
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (![wc.assetID isEqualToString:aid] || wc.imageView.image || [ws.thumbCache objectForKey:aid]) return;
+        if (a.mediaType != PHAssetMediaTypeImage) return;
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            UIImage *fb = APThumbFromOriginal(a, MAX(target.width, target.height));
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (!fb) return;
+                [ws.thumbCache setObject:fb forKey:aid];
+                if ([wc.assetID isEqualToString:aid] && !wc.imageView.image) wc.imageView.image = fb;
+            });
+        });
+    });
     c.requestID = [self.imageManager requestImageForAsset:a targetSize:target contentMode:PHImageContentModeAspectFill options:o
                                             resultHandler:^(UIImage *img, NSDictionary *info) {
         BOOL degraded = [info[PHImageResultIsDegradedKey] boolValue];
