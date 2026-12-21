@@ -263,15 +263,21 @@ static UIImage *APThumbFromOriginal(PHAsset *a, CGFloat maxPx) {
     if (!buf.length) return nil;
     CGImageSourceRef src = CGImageSourceCreateWithData((__bridge CFDataRef)buf, NULL);
     if (!src) return nil;
-    NSDictionary *opts = @{(id)kCGImageSourceCreateThumbnailFromImageIfAbsent: @YES,  // uu tien thumbnail nhung san trong file
-                           (id)kCGImageSourceCreateThumbnailWithTransform: @YES,
-                           (id)kCGImageSourceThumbnailMaxPixelSize: @(maxPx)};
-    CGImageRef cg = CGImageSourceCreateThumbnailAtIndex(src, 0, (__bridge CFDictionaryRef)opts);
+    UIImage *img = nil;
+    // 1) giai ma day du anh goc -> net. 2) neu hong/den: dung anh xem truoc nhung san (mo hon)
+    for (NSString *mode in @[(id)kCGImageSourceCreateThumbnailFromImageAlways, (id)kCGImageSourceCreateThumbnailFromImageIfAbsent]) {
+        NSDictionary *opts = @{mode: @YES,
+                               (id)kCGImageSourceCreateThumbnailWithTransform: @YES,
+                               (id)kCGImageSourceShouldCacheImmediately: @YES,
+                               (id)kCGImageSourceThumbnailMaxPixelSize: @(maxPx)};
+        CGImageRef cg = CGImageSourceCreateThumbnailAtIndex(src, 0, (__bridge CFDictionaryRef)opts);
+        if (!cg) continue;
+        UIImage *u = [UIImage imageWithCGImage:cg];
+        CGImageRelease(cg);
+        if (!APLooksBlack(u)) { img = u; break; }
+    }
     CFRelease(src);
-    if (!cg) return nil;
-    UIImage *img = [UIImage imageWithCGImage:cg];
-    CGImageRelease(cg);
-    return APLooksBlack(img) ? nil : img;
+    return img;
 }
 
 @implementation APPickerViewController
