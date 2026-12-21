@@ -4,6 +4,7 @@
 #import <UIKit/UIKit.h>
 #import <Photos/Photos.h>
 #import "APCleaner.h"
+#import <ImageIO/ImageIO.h>
 
 static BOOL gRunning = NO;
 
@@ -336,7 +337,59 @@ static void APEnsureButton(void) {
     [w addSubview:b];
 }
 
+#pragma mark - SpringBoard: chuyen HEIC -> JPEG cho AutoPurge (app AutoPurge khong duoc dung phan cung giai ma)
+
+#define AP_CONVERT_DIR @"/var/mobile/Library/AutoPurge/convert"
+
+static void APConvertAll(void) {
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        @autoreleasepool {
+            @try {
+                NSFileManager *fm = NSFileManager.defaultManager;
+                for (NSString *f in [fm contentsOfDirectoryAtPath:AP_CONVERT_DIR error:nil]) {
+                    NSString *ext = f.pathExtension.lowercaseString;
+                    if ([ext isEqualToString:@"jpg"] || [ext isEqualToString:@"tmp"]) continue;
+                    NSString *inPath = [AP_CONVERT_DIR stringByAppendingPathComponent:f];
+                    NSString *outPath = [[inPath stringByDeletingPathExtension] stringByAppendingPathExtension:@"jpg"];
+                    if ([fm fileExistsAtPath:outPath]) continue;
+                    @autoreleasepool {
+                        CGImageSourceRef src = CGImageSourceCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:inPath], NULL);
+                        if (!src) continue;
+                        NSString *tmp = [outPath stringByAppendingString:@".tmp"];
+                        CGImageDestinationRef dst = CGImageDestinationCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:tmp],
+                                                                                   CFSTR("public.jpeg"), 1, NULL);
+                        if (dst) {
+                            // giu nguyen do phan giai, huong xoay, EXIF
+                            CGImageDestinationAddImageFromSource(dst, src, 0,
+                                (__bridge CFDictionaryRef)@{(id)kCGImageDestinationLossyCompressionQuality: @0.92});
+                            BOOL ok = CGImageDestinationFinalize(dst);
+                            CFRelease(dst);
+                            if (ok) [fm moveItemAtPath:tmp toPath:outPath error:nil];
+                            else [fm removeItemAtPath:tmp error:nil];
+                        }
+                        CFRelease(src);
+                    }
+                }
+            } @catch (NSException *e) {
+                NSLog(@"[AutoPurge] convert error %@", e);
+            }
+            CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
+                                                 CFSTR("com.xxhtpn.autopurge.converted"), NULL, NULL, true);
+        }
+    });
+}
+
+static void APConvertRequested(CFNotificationCenterRef c, void *o, CFStringRef n, const void *obj, CFDictionaryRef info) {
+    APConvertAll();
+}
+
 %ctor {
+    if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.springboard"]) {
+        // SpringBoard chi lam viec chuyen anh, khong dung gi khac
+        CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL, APConvertRequested,
+                                        CFSTR("com.xxhtpn.autopurge.convert"), NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
+        return;
+    }
     [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationDidBecomeActiveNotification
                                                       object:nil
                                                        queue:[NSOperationQueue mainQueue]

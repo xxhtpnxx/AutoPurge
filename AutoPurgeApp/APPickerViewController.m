@@ -370,6 +370,39 @@ static UIImage *APPhotosThumb(PHAsset *a, CGFloat maxPx) {
     return nil;
 }
 
+// Nho SpringBoard (duoc dung phan cung) chuyen HEIC -> JPEG day du do phan giai.
+// inputs: du lieu anh goc. Tra ve mang JPEG (NSNull neu that bai) cung thu tu.
+static dispatch_semaphore_t gAPConvertSem;
+static void APConvertedCB(CFNotificationCenterRef c, void *o, CFStringRef n, const void *obj, CFDictionaryRef info) {
+    if (gAPConvertSem) dispatch_semaphore_signal(gAPConvertSem);
+}
+static NSArray *APConvertViaSpringBoard(NSArray<NSData *> *inputs) {
+    NSString *dir = @"/var/mobile/Library/AutoPurge/convert";
+    NSFileManager *fm = NSFileManager.defaultManager;
+    [fm removeItemAtPath:dir error:nil];
+    [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+    for (NSUInteger i = 0; i < inputs.count; i++)
+        [inputs[i] writeToFile:[dir stringByAppendingPathComponent:[NSString stringWithFormat:@"%03lu.heic", (unsigned long)i]] atomically:YES];
+
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL, APConvertedCB,
+                                        CFSTR("com.xxhtpn.autopurge.converted"), NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
+    });
+    gAPConvertSem = dispatch_semaphore_create(0);
+    CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(), CFSTR("com.xxhtpn.autopurge.convert"), NULL, NULL, true);
+    long w = dispatch_semaphore_wait(gAPConvertSem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(60 * NSEC_PER_SEC)));
+    gAPConvertSem = nil;
+
+    NSMutableArray *out = [NSMutableArray array];
+    for (NSUInteger i = 0; i < inputs.count; i++) {
+        NSData *j = w ? nil : [NSData dataWithContentsOfFile:[dir stringByAppendingPathComponent:[NSString stringWithFormat:@"%03lu.jpg", (unsigned long)i]]];
+        [out addObject:j.length ? j : (id)[NSNull null]];
+    }
+    [fm removeItemAtPath:dir error:nil];
+    return out;
+}
+
 // Doc file GOC (chua chinh sua) qua PHAssetResourceManager roi tu thu nho bang ImageIO
 static NSOperationQueue *APDecodeQueue(void) {
     static NSOperationQueue *q;
@@ -942,15 +975,38 @@ static NSString *APExt(NSString *uti) {
                         if ([uti containsString:@"jpeg"] || [uti containsString:@"png"]) {
                             [items addObject:@{([uti containsString:@"png"] ? @"public.png" : @"public.jpeg"): d}];
                         } else {
-                            // HEIC: gui ban goc (app nao doc duoc HEIC thi lay ban nay) + ban JPEG tu anh xem truoc cua app Anh
-                            NSMutableDictionary *item = [NSMutableDictionary dictionaryWithObject:d forKey:uti ?: @"public.heic"];
-                            NSString *tp = [APPhotosThumbPath(a) componentsSeparatedByString:@"\n"].firstObject;
-                            NSData *j = tp ? [NSData dataWithContentsOfFile:tp] : nil;
-                            if (j.length) item[@"public.jpeg"] = j;
-                            [items addObject:item];
+                            // HEIC: de cho, lat nua nho SpringBoard chuyen sang JPEG day du
+                            [items addObject:[@{uti ?: @"public.heic": d, @"_asset": a} mutableCopy]];
                         }
                     }
                 } @catch (NSException *e) {}
+            }
+        }
+        // Chuyen tat ca HEIC sang JPEG day du qua SpringBoard
+        NSMutableArray *heicIdx = [NSMutableArray array], *heicData = [NSMutableArray array];
+        for (NSUInteger k = 0; k < items.count; k++) {
+            NSMutableDictionary *it = (NSMutableDictionary *)items[k];
+            if (!it[@"_asset"]) continue;
+            for (NSString *key in it.allKeys) if (![key isEqualToString:@"_asset"]) { [heicData addObject:it[key]]; break; }
+            [heicIdx addObject:@(k)];
+        }
+        BOOL sbOK = YES;
+        if (heicData.count) {
+            dispatch_async(dispatch_get_main_queue(), ^{ hud.message = @"Đang chuyển sang JPEG gốc…"; });
+            NSArray *jpgs = APConvertViaSpringBoard(heicData);
+            for (NSUInteger k = 0; k < heicIdx.count; k++) {
+                NSMutableDictionary *it = (NSMutableDictionary *)items[[heicIdx[k] unsignedIntegerValue]];
+                PHAsset *a = it[@"_asset"];
+                [it removeObjectForKey:@"_asset"];
+                id j = jpgs[k];
+                if ([j isKindOfClass:NSData.class]) {
+                    it[@"public.jpeg"] = j;
+                } else {
+                    sbOK = NO; // du phong: anh xem truoc cua app Anh (nho hon)
+                    NSString *tp = [APPhotosThumbPath(a) componentsSeparatedByString:@"\n"].firstObject;
+                    NSData *t = tp ? [NSData dataWithContentsOfFile:tp] : nil;
+                    if (t.length) it[@"public.jpeg"] = t;
+                }
             }
         }
         dispatch_async(dispatch_get_main_queue(), ^{
@@ -958,9 +1014,10 @@ static NSString *APExt(NSString *uti) {
                 if (!items.count) { [self showAlert:@"Lỗi" message:@"Không lấy được ảnh (ảnh trên iCloud chưa tải?)."]; return; }
                 UIPasteboard.generalPasteboard.items = items;
                 [[UINotificationFeedbackGenerator new] notificationOccurred:UINotificationFeedbackTypeSuccess];
-                [self showAlert:@"Đã sao chép"
-                        message:[NSString stringWithFormat:@"%lu mục%@ đã vào bộ nhớ tạm.\nMở Facebook / Zalo / Messenger rồi giữ ô nhập → Dán.",
-                                 (unsigned long)items.count, videos ? [NSString stringWithFormat:@" (%lu video)", (unsigned long)videos] : @""]];
+                [self showAlert:sbOK ? @"Đã sao chép" : @"Đã sao chép (chất lượng thấp)"
+                        message:[NSString stringWithFormat:@"%lu mục%@ đã vào bộ nhớ tạm.\nMở Facebook / Zalo / Messenger rồi giữ ô nhập → Dán.%@",
+                                 (unsigned long)items.count, videos ? [NSString stringWithFormat:@" (%lu video)", (unsigned long)videos] : @"",
+                                 sbOK ? @"" : @"\n\n⚠️ Chưa chuyển được sang JPEG gốc nên ảnh bị nhỏ. Hãy respring (hoặc khởi động lại userspace) rồi thử lại."]];
             }];
         });
     });
