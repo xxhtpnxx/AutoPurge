@@ -149,11 +149,13 @@ static NSString *APCachePath(void) {
     NSMutableArray *groupLists = [NSMutableArray array];
     for (NSMutableArray<PHAsset *> *g in buckets.allValues) {
         if (g.count < 2) continue;
+        // Giu anh CU NHAT (ban goc), cac anh moi hon duoc tick san de xoa
         [g sortUsingComparator:^NSComparisonResult(PHAsset *x, PHAsset *y) {
-            if (x.favorite != y.favorite) return x.favorite ? NSOrderedAscending : NSOrderedDescending;
+            NSDate *dx = x.creationDate ?: [NSDate distantFuture], *dy = y.creationDate ?: [NSDate distantFuture];
+            NSComparisonResult r = [dx compare:dy];
+            if (r != NSOrderedSame) return r;
             long long px = (long long)x.pixelWidth * x.pixelHeight, py = (long long)y.pixelWidth * y.pixelHeight;
-            if (px != py) return px > py ? NSOrderedAscending : NSOrderedDescending;
-            return [x.creationDate compare:y.creationDate]; // cung chat luong -> giu anh cu nhat (ban goc)
+            return px > py ? NSOrderedAscending : (px < py ? NSOrderedDescending : NSOrderedSame);
         }];
         [keep addObject:g.firstObject.localIdentifier];
         for (PHAsset *a in g) {

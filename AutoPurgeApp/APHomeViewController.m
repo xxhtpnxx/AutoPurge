@@ -197,7 +197,7 @@ static NSString *APDays(NSInteger d) { return d > 0 ? [NSString stringWithFormat
               @"rows": @[APSegmentRow(@"dupLevel", @[@"Y hệt", @"Rất giống", @"Giống"])]},
             @{@"header": @"Phạm vi quét", @"footer": @"\"Khoảng ngày\" dùng ngày đã chọn ở mục Xoá theo khoảng ngày. Chỉ quét ảnh (không quét video). Ảnh chỉ có trên iCloud sẽ bỏ qua.",
               @"rows": @[APSegmentRow(@"dupScope", @[@"Tất cả", @"30 ngày", @"Khoảng ngày"])]},
-            @{@"footer": @"Mỗi nhóm tự giữ lại 1 ảnh tốt nhất (Yêu thích → nét nhất → cũ nhất), các ảnh còn lại được tick sẵn. Lần quét sau nhanh hơn nhờ bộ nhớ đệm.",
+            @{@"footer": @"Mỗi nhóm giữ lại ảnh CŨ NHẤT (bản gốc), các ảnh mới hơn được tick sẵn để xoá. Ảnh Yêu thích / album được giữ không bị tick. Lần quét sau nhanh hơn nhờ bộ nhớ đệm.",
               @"rows": @[APActionRow(@"Quét ảnh trùng", NO, ^(UIViewController *x) {
                   NSInteger level = [d integerForKey:@"dupLevel"], scope = [d integerForKey:@"dupScope"];
                   APPickerViewController *p = [[APPickerViewController alloc] initWithTitle:@"Ảnh trùng" groupLoader:^NSDictionary *(void (^progress)(NSUInteger, NSUInteger)) {
