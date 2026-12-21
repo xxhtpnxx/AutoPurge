@@ -1,5 +1,6 @@
 #import "APPickerViewController.h"
 #import "APCleaner.h"
+#import "APStb.h"
 #import <AVFoundation/AVFoundation.h>
 #import <Metal/Metal.h>
 #import <ImageIO/ImageIO.h>
@@ -337,18 +338,18 @@ static NSString *APPhotosThumbPath(PHAsset *a) {
         for (NSString *sub in [fm contentsOfDirectoryAtPath:dcim error:nil])
             [folders addObject:[[dcim stringByAppendingPathComponent:sub] stringByAppendingPathComponent:name]];
     }
-    NSString *best = nil; unsigned long long bestSize = 0;
+    NSMutableArray<NSDictionary *> *found = [NSMutableArray array];
     for (NSString *f in folders) {
         for (NSString *file in [fm contentsOfDirectoryAtPath:f error:nil]) {
             NSString *ext = file.pathExtension.lowercaseString;
             if (![ext isEqualToString:@"jpg"] && ![ext isEqualToString:@"jpeg"]) continue;
             NSString *full = [f stringByAppendingPathComponent:file];
-            unsigned long long sz = [[fm attributesOfItemAtPath:full error:nil] fileSize];
-            if (sz > bestSize) { bestSize = sz; best = full; }
+            [found addObject:@{@"p": full, @"s": @([[fm attributesOfItemAtPath:full error:nil] fileSize])}];
         }
-        if (best) break;
+        if (found.count) break;
     }
-    return best;
+    [found sortUsingDescriptors:@[[NSSortDescriptor sortDescriptorWithKey:@"s" ascending:NO]]];
+    return found.count ? [[found valueForKey:@"p"] componentsJoinedByString:@"\n"] : nil;
 }
 
 static NSString *gAPThumbReason;
@@ -356,22 +357,17 @@ static UIImage *APPhotosThumb(PHAsset *a, CGFloat maxPx) {
     NSString *path = APPhotosThumbPath(a);
     if (!path) { gAPThumbReason = @"ko thấy JPEG"; return nil; }
     gAPThumbReason = @"JPEG đen";
-    NSData *d = [NSData dataWithContentsOfFile:path];
-    if (!d.length) return nil;
-    CGImageSourceRef src = CGImageSourceCreateWithData((__bridge CFDataRef)d, (__bridge CFDictionaryRef)@{@"kCGImageSourceUseHardwareAcceleration": @NO});
-    if (!src) return nil;
-    NSDictionary *opts = @{(id)kCGImageSourceCreateThumbnailFromImageAlways: @YES,
-                           (id)kCGImageSourceCreateThumbnailWithTransform: @YES,
-                           (id)kCGImageSourceShouldCacheImmediately: @YES,
-                           @"kCGImageSourceUseHardwareAcceleration": @NO,
-                           (id)kCGImageSourceThumbnailMaxPixelSize: @(maxPx)};
-    CGImageRef cg = CGImageSourceCreateThumbnailAtIndex(src, 0, (__bridge CFDictionaryRef)opts);
-    CFRelease(src);
-    if (!cg) return nil;
-    UIImage *img = [UIImage imageWithCGImage:cg];
-    CGImageRelease(cg);
-    UIImage *r = APRasterize(img, CGSizeMake(maxPx, maxPx));
-    return (r && !APLooksBlack(r)) ? r : nil;
+    // thu tung file JPEG (lon -> nho) cho toi khi ra anh khong den
+    for (NSString *one in [path componentsSeparatedByString:@"\n"]) {
+        NSData *d = [NSData dataWithContentsOfFile:one];
+        if (!d.length) { gAPThumbReason = @"JPEG rỗng"; continue; }
+        UIImage *img = APDecodeJPEGCPU(d); // giai ma bang C thuan, khong phan cung
+        if (!img) { gAPThumbReason = @"JPEG hỏng"; continue; }
+        UIImage *r = APRasterize(img, CGSizeMake(maxPx, maxPx));
+        if (r && !APLooksBlack(r)) return r;
+        gAPThumbReason = [NSString stringWithFormat:@"JPEG đen (%@)", one.lastPathComponent];
+    }
+    return nil;
 }
 
 // Doc file GOC (chua chinh sua) qua PHAssetResourceManager roi tu thu nho bang ImageIO
@@ -948,7 +944,7 @@ static NSString *APExt(NSString *uti) {
                         } else {
                             // HEIC: gui ban goc (app nao doc duoc HEIC thi lay ban nay) + ban JPEG tu anh xem truoc cua app Anh
                             NSMutableDictionary *item = [NSMutableDictionary dictionaryWithObject:d forKey:uti ?: @"public.heic"];
-                            NSString *tp = APPhotosThumbPath(a);
+                            NSString *tp = [APPhotosThumbPath(a) componentsSeparatedByString:@"\n"].firstObject;
                             NSData *j = tp ? [NSData dataWithContentsOfFile:tp] : nil;
                             if (j.length) item[@"public.jpeg"] = j;
                             [items addObject:item];
