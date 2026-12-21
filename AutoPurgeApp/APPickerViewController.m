@@ -12,7 +12,9 @@
 @property (nonatomic, strong) UIView *dim;
 @property (nonatomic, strong) UILabel *badge;
 @property (nonatomic, strong) UILabel *timeLabel;
+@property (nonatomic, strong) UILabel *statusLabel;
 @property (nonatomic, copy) NSString *assetID;
+- (void)setStatus:(NSString *)t;
 @property (nonatomic, assign) PHImageRequestID requestID;
 - (void)setChecked:(BOOL)on;
 @end
@@ -64,6 +66,19 @@
         [_timeLabel.widthAnchor constraintGreaterThanOrEqualToConstant:40],
     ]];
 
+    _statusLabel = [UILabel new];
+    _statusLabel.font = [UIFont systemFontOfSize:10 weight:UIFontWeightSemibold];
+    _statusLabel.textColor = UIColor.systemYellowColor;
+    _statusLabel.numberOfLines = 3;
+    _statusLabel.textAlignment = NSTextAlignmentCenter;
+    _statusLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.contentView addSubview:_statusLabel];
+    [NSLayoutConstraint activateConstraints:@[
+        [_statusLabel.centerXAnchor constraintEqualToAnchor:self.contentView.centerXAnchor],
+        [_statusLabel.centerYAnchor constraintEqualToAnchor:self.contentView.centerYAnchor],
+        [_statusLabel.widthAnchor constraintEqualToAnchor:self.contentView.widthAnchor constant:-6],
+    ]];
+
     _check = [UIImageView new];
     _check.translatesAutoresizingMaskIntoConstraints = NO;
     _check.layer.shadowColor = UIColor.blackColor.CGColor;
@@ -81,6 +96,11 @@
         [_badge.bottomAnchor constraintEqualToAnchor:self.contentView.bottomAnchor constant:-5],
     ]];
     return self;
+}
+
+- (void)setStatus:(NSString *)t {
+    self.statusLabel.text = t;
+    self.statusLabel.hidden = (t == nil);
 }
 
 - (void)showProblem:(NSString *)symbol text:(NSString *)text {
@@ -120,6 +140,7 @@
     self.badge.backgroundColor = nil;
     self.timeLabel.text = nil;
     self.timeLabel.hidden = YES;
+    [self setStatus:nil];
 }
 
 @end
@@ -233,24 +254,28 @@
 @end
 
 // Anh thu nho gan nhu den hoan toan? (do bo giai ma hong, hoac anh that su den)
+static int gAPLastBlackReason = 0; // 1 = khong ve duoc, 2 = toan den
 static BOOL APLooksBlack(UIImage *img) {
+    gAPLastBlackReason = 0;
     if (!img) return YES;
-    if (!img.CGImage) return YES; // anh "ao" (CIImage) can GPU de ve -> khong GPU thi ra den
-    uint8_t px[8 * 8];
-    memset(px, 0xAB, sizeof(px)); // dau hieu: neu ve that bai, gia tri giu nguyen
-    CGColorSpaceRef cs = CGColorSpaceCreateDeviceGray();
-    CGContextRef ctx = CGBitmapContextCreate(px, 8, 8, 8, 8, cs, kCGImageAlphaNone);
+    if (!img.CGImage) { gAPLastBlackReason = 1; return YES; }
+    uint32_t px[8 * 8];
+    memset(px, 0xAB, sizeof(px));
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    CGContextRef ctx = CGBitmapContextCreate(px, 8, 8, 8, 8 * 4, cs, kCGImageAlphaNoneSkipLast | kCGBitmapByteOrder32Big);
     CGColorSpaceRelease(cs);
-    if (!ctx) return YES;
+    if (!ctx) { gAPLastBlackReason = 1; return YES; }
     CGContextDrawImage(ctx, CGRectMake(0, 0, 8, 8), img.CGImage);
     CGContextRelease(ctx);
     BOOL untouched = YES, dark = YES;
     for (int i = 0; i < 64; i++) {
-        if (px[i] != 0xAB) untouched = NO;
-        if (px[i] > 12) dark = NO;
+        uint8_t *p = (uint8_t *)&px[i];
+        if (px[i] != 0xABABABAB) untouched = NO;
+        if (p[0] > 12 || p[1] > 12 || p[2] > 12) dark = NO;
     }
-    // khong doc duoc diem anh (anh nam trong bo nho phan cung bi chan) hoac toan den
-    return untouched || dark;
+    if (untouched) { gAPLastBlackReason = 1; return YES; }
+    if (dark) { gAPLastBlackReason = 2; return YES; }
+    return NO;
 }
 
 // Ve lai anh vao bo nho thuong cua app (CPU). Neu anh goc nam trong bo nho phan cung bi chan
@@ -283,6 +308,7 @@ static NSOperationQueue *APDecodeQueue(void) {
     return q;
 }
 
+static NSString *gAPOrigReason;
 static UIImage *APThumbFromOriginalEx(PHAsset *a, CGFloat maxPx, BOOL preferFull);
 static UIImage *APThumbFromOriginal(PHAsset *a, CGFloat maxPx) { return APThumbFromOriginalEx(a, maxPx, maxPx > 600); }
 
@@ -290,7 +316,7 @@ static UIImage *APThumbFromOriginalEx(PHAsset *a, CGFloat maxPx, BOOL preferFull
     PHAssetResource *res = nil;
     for (PHAssetResource *r in [PHAssetResource assetResourcesForAsset:a])
         if (r.type == PHAssetResourceTypePhoto) { res = r; break; }
-    if (!res) return nil;
+    if (!res) { gAPOrigReason = @"ko có tệp"; return nil; }
     PHAssetResourceRequestOptions *o = [PHAssetResourceRequestOptions new];
     o.networkAccessAllowed = YES;
     NSMutableData *buf = [NSMutableData data];
@@ -298,10 +324,10 @@ static UIImage *APThumbFromOriginalEx(PHAsset *a, CGFloat maxPx, BOOL preferFull
     [[PHAssetResourceManager defaultManager] requestDataForAssetResource:res options:o
         dataReceivedHandler:^(NSData *chunk) { [buf appendData:chunk]; }
         completionHandler:^(NSError *e) { dispatch_semaphore_signal(sem); }];
-    dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(20 * NSEC_PER_SEC)));
-    if (!buf.length) return nil;
+    long w = dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(20 * NSEC_PER_SEC)));
+    if (!buf.length) { gAPOrigReason = w ? @"hết giờ" : @"tệp rỗng"; return nil; }
     CGImageSourceRef src = CGImageSourceCreateWithData((__bridge CFDataRef)buf, NULL);
-    if (!src) return nil;
+    if (!src) { gAPOrigReason = @"nguồn lỗi"; return nil; }
     UIImage *img = nil;
     // 1) giai ma day du anh goc -> net. 2) neu hong/den: dung anh xem truoc nhung san (mo hon)
     NSArray *modes = preferFull ? @[(id)kCGImageSourceCreateThumbnailFromImageAlways, (id)kCGImageSourceCreateThumbnailFromImageIfAbsent]
@@ -312,10 +338,11 @@ static UIImage *APThumbFromOriginalEx(PHAsset *a, CGFloat maxPx, BOOL preferFull
                                (id)kCGImageSourceShouldCacheImmediately: @YES,
                                (id)kCGImageSourceThumbnailMaxPixelSize: @(maxPx)};
         CGImageRef cg = CGImageSourceCreateThumbnailAtIndex(src, 0, (__bridge CFDictionaryRef)opts);
-        if (!cg) continue;
-        UIImage *u = [UIImage imageWithCGImage:cg];
+        if (!cg) { gAPOrigReason = @"giải mã lỗi"; continue; }
+        UIImage *u = APRasterize([UIImage imageWithCGImage:cg], CGSizeMake(maxPx, maxPx)) ?: [UIImage imageWithCGImage:cg];
         CGImageRelease(cg);
         if (!APLooksBlack(u)) { img = u; break; }
+        gAPOrigReason = gAPLastBlackReason == 1 ? @"ko vẽ được" : @"ra đen";
     }
     CFRelease(src);
     return img;
@@ -438,8 +465,10 @@ static UIImage *APThumbFromOriginalEx(PHAsset *a, CGFloat maxPx, BOOL preferFull
         return;
     }
     [APDecodeQueue() addOperationWithBlock:^{
+        gAPOrigReason = nil;
         UIImage *img = APThumbFromOriginal(a, MAX(size.width, size.height));
-        dispatch_async(dispatch_get_main_queue(), ^{ done(img, img ? nil : @"Không đọc được"); });
+        NSString *why = gAPOrigReason ?: @"?";
+        dispatch_async(dispatch_get_main_queue(), ^{ done(img, img ? nil : why); });
     }];
 }
 
@@ -1124,6 +1153,7 @@ static NSString *APExt(NSString *uti) {
 
     UIImage *cached = [self.thumbCache objectForKey:aid];
     if (cached) { c.imageView.image = cached; return c; }
+    [c setStatus:@"⏳"];
 
     PHImageRequestOptions *o = [PHImageRequestOptions new];
     o.deliveryMode = PHImageRequestOptionsDeliveryModeOpportunistic;
@@ -1133,15 +1163,26 @@ static NSString *APExt(NSString *uti) {
     __weak typeof(self) ws = self;
     // Hen gio: iOS khong tra anh trong 1s (treo vi khong co GPU) -> tu doc file goc
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        if (![wc.assetID isEqualToString:aid] || wc.imageView.image || [ws.thumbCache objectForKey:aid]) return;
+        if (![wc.assetID isEqualToString:aid]) return;
+        if (wc.imageView.image || [ws.thumbCache objectForKey:aid]) {
+            if (!wc.imageView.image) { wc.imageView.image = [ws.thumbCache objectForKey:aid]; [wc setStatus:nil]; }
+            return;
+        }
+        if ([wc.statusLabel.text isEqualToString:@"⏳"]) [wc setStatus:@"⏳ iOS im lặng"];
         if (a.mediaType != PHAssetMediaTypeImage) return;
         [APDecodeQueue() addOperationWithBlock:^{
             if (![wc.assetID isEqualToString:aid]) return; // o da cuon di
+            gAPOrigReason = nil;
             UIImage *fb = APThumbFromOriginal(a, MAX(target.width, target.height));
+            NSString *why = gAPOrigReason ?: @"?";
             dispatch_async(dispatch_get_main_queue(), ^{
-                if (!fb) return;
+                if (!fb) {
+                    if ([wc.assetID isEqualToString:aid] && !wc.imageView.image)
+                        [wc setStatus:[NSString stringWithFormat:@"%@\nhẹn giờ: %@", wc.statusLabel.text ?: @"", why]];
+                    return;
+                }
                 [ws.thumbCache setObject:fb forKey:aid];
-                if ([wc.assetID isEqualToString:aid] && !wc.imageView.image) wc.imageView.image = fb;
+                if ([wc.assetID isEqualToString:aid] && !wc.imageView.image) { wc.imageView.image = fb; [wc setStatus:nil]; }
             });
         }];
     });
@@ -1149,21 +1190,25 @@ static NSString *APExt(NSString *uti) {
                                             resultHandler:^(UIImage *img, NSDictionary *info) {
         BOOL degraded = [info[PHImageResultIsDegradedKey] boolValue];
         BOOL cancelled = [info[PHImageCancelledKey] boolValue];
+        BOOL hadImg = img != nil, hadCG = img.CGImage != NULL;
         if (img) img = APRasterize(img, target);
         if (img && !APLooksBlack(img)) {
             if (!degraded) [ws.thumbCache setObject:img forKey:aid];
-            if ([wc.assetID isEqualToString:aid]) wc.imageView.image = img;
+            if ([wc.assetID isEqualToString:aid]) { wc.imageView.image = img; [wc setStatus:nil]; }
             return;
         }
-        if (degraded || cancelled) return;
-        UIImage *blackOne = img; // anh den tu iOS -> thu giai ma lai tu file goc
+        if (cancelled) return;
+        if ([wc.assetID isEqualToString:aid] && !wc.imageView.image)
+            [wc setStatus:[NSString stringWithFormat:@"iOS%@: %@", degraded ? @"(nhỏ)" : @"", !hadImg ? @"rỗng" : (!hadCG ? @"ảnh ảo" : @"đen")]];
+        if (degraded) return;
         // Bo tai nhanh tra ve rong -> thu cach 2: doc du lieu anh roi tu thu nho (ImageIO)
         BOOL inCloud = [info[PHImageResultIsInCloudKey] boolValue];
         [ws fallbackThumbFor:a size:target completion:^(UIImage *fb, NSString *reason) {
-            if (!fb && blackOne) fb = blackOne; // giai ma lai cung khong duoc -> anh that su den
             if (fb) [ws.thumbCache setObject:fb forKey:aid];
             if (![wc.assetID isEqualToString:aid]) return;
-            if (fb) { wc.imageView.image = fb; return; }
+            if (fb) { wc.imageView.image = fb; [wc setStatus:nil]; return; }
+            [wc setStatus:[NSString stringWithFormat:@"%@\ntệp: %@", wc.statusLabel.text ?: @"", reason ?: @"?"]];
+            return;
             [wc showProblem:inCloud ? @"icloud.slash" : @"exclamationmark.triangle.fill" text:inCloud ? @"iCloud" : reason];
         }];
     }];
