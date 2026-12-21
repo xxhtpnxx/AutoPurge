@@ -3,6 +3,7 @@
 #import "APCleaner.h"
 #import "APDupFinder.h"
 #import "APAlbumListViewController.h"
+#import "APDiag.h"
 #import <Photos/Photos.h>
 
 #define C(r, g, b) [UIColor colorWithRed:(r) / 255.0 green:(g) / 255.0 blue:(b) / 255.0 alpha:1]
@@ -236,6 +237,17 @@ static NSString *APDays(NSInteger d) { return d > 0 ? [NSString stringWithFormat
           @"rows": @[
               APInfoRow(@"Đã dọn", @"trash.fill", C(88, 86, 214), ^NSString *{
                   return [NSString stringWithFormat:@"%ld mục", (long)[d integerForKey:@"totalDeleted"]];
+              }),
+              APNavRow(@"Chẩn đoán GPU", @"stethoscope", C(255, 45, 85), nil, ^(UIViewController *from) {
+                  dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+                      NSString *r = APDiagnostics();
+                      dispatch_async(dispatch_get_main_queue(), ^{
+                          UIAlertController *a = [UIAlertController alertControllerWithTitle:@"Chẩn đoán" message:r preferredStyle:UIAlertControllerStyleAlert];
+                          [a addAction:[UIAlertAction actionWithTitle:@"Sao chép" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x) { UIPasteboard.generalPasteboard.string = r; }]];
+                          [a addAction:[UIAlertAction actionWithTitle:@"Đóng" style:UIAlertActionStyleCancel handler:nil]];
+                          [from presentViewController:a animated:YES completion:nil];
+                      });
+                  });
               }),
               APNavRow(@"Mã nguồn", @"chevron.left.forwardslash.chevron.right", C(28, 28, 30), ^NSString *{ return @"GitHub"; }, ^(UIViewController *from) {
                   [UIApplication.sharedApplication openURL:[NSURL URLWithString:@"https://github.com/xxhtpnxx/AutoPurge"] options:@{} completionHandler:nil];
